@@ -8,6 +8,8 @@ Assistente de voz (português e mais oito idiomas) que roda inteiro no navegador
 - Precisa de uma placa de vídeo com memória para o modelo. Muitos celulares não aguentam.
 - O áudio é processado no aparelho; a página não o envia a nenhum servidor.
 
+Para saber se o seu aparelho aguenta: https://jadsongmatos.github.io/alba-web/diagnostico.html
+
 Tudo está em `index.html`. Os tempos de conversa e as regras de turno vêm do
 [Alba](https://github.com/Echolonius/alba-duplex-research); o modelo é o
 [LFM3-Audio-2B](https://huggingface.co/LiquidAI/LFM3-Audio-2B-ONNX), da Liquid AI, sujeito à licença dele.

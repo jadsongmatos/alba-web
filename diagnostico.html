@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alba: diagnóstico do aparelho</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px}button{font:inherit;padding:10px 16px;margin:4px 8px 4px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#8881;padding:12px;border-radius:8px}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}}</style></head><body>
+<h1>Este aparelho roda a Alba?</h1>
+<p>Primeiro aparecem os dados do navegador. O teste de memória reserva até 4 GB na placa de vídeo, aos poucos. Feche outros apps antes. Se a aba fechar ou recarregar, abra a página de novo: ela mostra até onde chegou.</p>
+<button id="mem">Testar memória</button><button id="copy">Copiar resultado</button>
+<pre id="out">Lendo…</pre>
+<script type="module">
+const $=i=>document.getElementById(i),lines=[],say=t=>{lines.push(t);$('out').textContent=lines.join('\n')};
+const gb=n=>(n/2**30).toFixed(1).replace('.',',')+' GB',KEY='alba-mem';
+const store={get(){try{return JSON.parse(localStorage.getItem(KEY))}catch{return null}},set(v){try{localStorage.setItem(KEY,JSON.stringify(v))}catch{}}};
+let adapter=null;
+async function info(){
+  lines.length=0;
+  say('Navegador: '+navigator.userAgent);
+  say('RAM informada: '+(navigator.deviceMemory?`${navigator.deviceMemory} GB (valor arredondado e limitado pelo navegador)`:'o navegador não informa'));
+  try{const e=await navigator.storage.estimate(),free=e.quota-e.usage;say(`Espaço para guardar o modelo: ${gb(free)} ${free>3*2**30?'(basta)':'(pouco: o modelo pede até 2,7 GB)'}`)}catch{say('Espaço para guardar o modelo: não informado')}
+  say('Pode pedir o microfone: '+(isSecureContext&&navigator.mediaDevices?'sim':'não (abra por https://)'));
+  adapter=await navigator.gpu?.requestAdapter({powerPreference:'high-performance'}).catch(()=>null);
+  if(!adapter){say('WebGPU: NÃO DISPONÍVEL. A Alba não roda neste navegador. Atualize o Chrome e o Android.');$('mem').disabled=true;return}
+  const i=adapter.info||{},l=adapter.limits,bind=l.maxStorageBufferBindingSize;
+  say(`WebGPU: sim. Placa: ${[i.vendor,i.architecture,i.description].filter(Boolean).join(' ')||'não informada'}`);
+  say('shader-f16: '+(adapter.features.has('shader-f16')?'sim (cache de 16 bits)':'não (cache de 32 bits, 2,7 GB)'));
+  say(`Maior bloco de dados por operação: ${(bind/2**20).toFixed(0)} MB ${bind>=263*2**20?'(basta)':'(INSUFICIENTE: o modelo precisa de 263 MB)'}`);
+  const last=store.get();
+  if(last)say(`Último teste de memória: ${gb(last.mb*2**20)}${last.done?'':', e a aba fechou ou o teste foi interrompido aí'}`);
+}
+async function test(){
+  $('mem').disabled=true;const step=256,max=Math.min(+new URLSearchParams(location.search).get('max')||4096,8192);
+  const device=await (await navigator.gpu.requestAdapter({powerPreference:'high-performance'})).requestDevice();
+  let lost=false;device.lost.then(()=>lost=true);const bufs=[];let mb=0;say('Testando…');const at=lines.length-1;
+  while(mb<max&&!lost){
+    store.set({mb,done:false});
+    device.pushErrorScope('out-of-memory');device.pushErrorScope('validation');
+    const b=device.createBuffer({size:Math.min(step*2**20,device.limits.maxBufferSize),usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+    const c=device.createCommandEncoder();c.clearBuffer(b);device.queue.submit([c.finish()]); // escreve, para a memória ser usada de verdade
+    await device.queue.onSubmittedWorkDone().catch(()=>lost=true);
+    const bad=await device.popErrorScope(),oom=await device.popErrorScope();
+    if(bad||oom||lost)break;
+    bufs.push(b);mb+=b.size/2**20;lines[at]=`Testando: ${gb(mb*2**20)} reservados`;$('out').textContent=lines.join('\n');
+    await new Promise(r=>setTimeout(r,120));
+  }
+  store.set({mb,done:true});bufs.forEach(b=>b.destroy());device.destroy();
+  lines[at]=`Memória de vídeo reservada: ${gb(mb*2**20)}${mb>=max?' (chegou ao fim do teste)':' (parou aí)'}`;
+  say(mb>=3584?'Estimativa: vale tentar a Alba com 4 bits.':mb>=2560?'Estimativa: no limite. Pode carregar, mas a aba pode fechar.':'Estimativa: memória insuficiente para o modelo atual. Só um modelo menor.');
+  say('É uma estimativa: ao carregar, o modelo também usa memória comum, e este teste não mede a velocidade.');
+  $('mem').disabled=false;
+}
+$('mem').onclick=()=>test().catch(e=>{say('Erro no teste: '+e.message);$('mem').disabled=false});
+$('copy').onclick=()=>navigator.clipboard.writeText($('out').textContent).then(()=>$('copy').textContent='Copiado',()=>$('copy').textContent='Não deu: selecione o texto');
+info();
+</script></body></html>
