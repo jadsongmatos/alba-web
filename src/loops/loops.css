@@ -1,0 +1,45 @@
+/* As cores e o básico vêm de src/styles.css; os valores depois da vírgula só valem se ela faltar */
+.loops {
+  --rule: var(--line, light-dark(#d8ded9, #2b332f));
+  --soft: var(--mut, light-dark(#5d6963, #9aa7a1));
+  --serie: light-dark(#12805c, #3fae86);
+  display: grid; gap: 20px; max-width: 760px;
+}
+.loops h2 { display: block; font-size: 1.25rem; margin-bottom: 6px; }
+.loops form { display: grid; gap: 14px; }
+.loops .box { padding: 12px 14px; background: var(--card, light-dark(#fff, #1a201d)); border: 1px solid var(--rule); border-radius: 14px; }
+.loops section { display: grid; gap: 14px; }
+.loops .fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.loops [role='status']:empty { display: none; }
+.loops .step { display: grid; gap: 6px; }
+
+.loops .scroll { overflow-x: auto; }
+.loops table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; overflow-wrap: normal; }
+.loops th, .loops td { padding: 6px 0 6px 8px; border-bottom: 1px solid var(--rule); text-align: right; font-weight: 400; }
+.loops th:first-child, .loops td:first-child { padding-left: 0; text-align: left; }
+.loops thead th { color: var(--soft); font-size: 0.8125rem; }
+.loops td { white-space: nowrap; }
+.loops th .check { gap: 8px; }
+.loops .unfinished { color: var(--soft); }
+@media (max-width: 560px) {
+  .loops td, .loops th .check { font-size: 0.875rem; }
+}
+
+.loops .plot { position: relative; touch-action: pan-y; }
+.loops svg { display: block; }
+.loops svg text { fill: var(--soft); font: 12px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.loops svg .end { fill: var(--fg, currentColor); font-size: 14px; font-weight: 600; }
+.loops svg .grid { stroke: var(--rule); }
+.loops svg .today { stroke: var(--soft); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.loops svg .cross { stroke: var(--soft); }
+.loops svg polyline { fill: none; stroke: var(--serie); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.loops svg circle { fill: var(--serie); stroke: var(--card, light-dark(#fff, #1a201d)); stroke-width: 2; }
+.loops .tip {
+  position: absolute; transform: translateX(-50%); padding: 4px 8px; pointer-events: none; white-space: nowrap; font-size: 0.875rem;
+  background: var(--card, light-dark(#fff, #1a201d)); border: 1px solid var(--rule); border-radius: 6px;
+}
+.loops .tip b { display: block; }
+
+.loops details > * + * { margin-top: 8px; }
+.loops ol { margin-bottom: 0; padding-left: 1.4em; }
+.loops a { color: var(--alba, light-dark(#1f7a5c, #5cc79f)); }

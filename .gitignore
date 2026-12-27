@@ -1,0 +1,4 @@
+node_modules/
+dist/
+pesquisa/kernel-*
+__pycache__/
