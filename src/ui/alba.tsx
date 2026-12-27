@@ -33,6 +33,8 @@ interface Extra {
   micless: string | null
   timing: { lag: number; rtf: number } | null
   thoughts: Thought[]
+  /** Ela pensa enquanto a pessoa ainda fala */
+  pondering: boolean
   replies: number
   /** O ajuste que encerrou a última conversa */
   endedBy: 'lang' | 'bits' | null
@@ -45,7 +47,7 @@ type Action =
   | { type: 'changed'; what: 'lang' | 'bits'; ended: boolean }
 
 const nothing: Extra = {
-  loaded: null, step: null, progress: 0, micless: null, timing: null, thoughts: [], replies: 0, endedBy: null,
+  loaded: null, step: null, progress: 0, micless: null, timing: null, thoughts: [], pondering: false, replies: 0, endedBy: null,
 }
 
 function reduce(extra: Extra, action: Action): Extra {
@@ -69,6 +71,8 @@ function reduce(extra: Extra, action: Action): Extra {
       return { ...extra, micless: action.text }
     case 'thought':
       return { ...extra, thoughts: [...extra.thoughts, { reply: extra.replies, text: action.text, ms: action.ms }] }
+    case 'pondering':
+      return { ...extra, pondering: action.active }
     case 'timing':
       return { ...extra, timing: { lag: action.lag, rtf: action.rtf } }
   }
@@ -128,7 +132,7 @@ function useAlbaValue({ createAlba, LANGS, variantInfo }: AlbaProps) {
       : status === 'reconnecting' ? 'Reconectando'
       : !talking ? 'Parada'
       : speaking ? (hearing ? 'Falando, e ouvindo você' : 'Falando')
-      : hearing ? 'Ouvindo você'
+      : hearing ? (extra.pondering ? 'Ouvindo você, e pensando' : 'Ouvindo você')
       : mode === 'thinking' ? 'Pensando'
       : extra.micless ? 'Pode escrever'
       : 'Pode falar'
@@ -148,6 +152,7 @@ function useAlbaValue({ createAlba, LANGS, variantInfo }: AlbaProps) {
         connect().catch(() => engine.giveUp(alba))
       },
       stop() {
+        if (speaking) interrupt() // sem isto, o que ela já tinha dito sumiria da tela
         disconnect().catch(console.error)
         if (loading) engine.giveUp() // o disconnect só cancela a conexão: isto para o download
       },

@@ -173,12 +173,39 @@ describe.skipIf(!chromium)('a tela', { timeout: 60_000 }, () => {
     expect(await runtimes()).toHaveLength(1)
   })
 
+  test('encerrar no meio da fala guarda o que ela já disse', async () => {
+    const { button, state, lines, person, begin } = await open()
+    await begin()
+    await person('Conte uma história.')
+    await state('Falando')
+    await button('Encerrar').click()
+    await state('Parada')
+    expect(await lines()).toEqual(['Conte uma história.', expect.stringMatching(/^Agora.*\(interrompida\)$/)])
+  })
+
+  test('pensa enquanto a pessoa fala', async () => {
+    const { page, state, person, begin } = await open()
+    await begin()
+    const saying = person('Então, eu queria saber uma coisa meio comprida, que é a seguinte: amanhã, se chover, o que eu faço?')
+    await page.evaluate(() => window.stage.ponder(true))
+    await state('Ouvindo você, e pensando')
+    await page.evaluate(() => window.stage.ponder(false))
+    await state('Ouvindo você')
+    await saying
+    await state('Falando')
+  })
+
   test('ajustes: o que vale na hora, o que encerra a conversa e o que fica guardado', async () => {
     const { page, button, state, see, lines, person, begin, runtimes, settings } = await open()
     await begin()
     await settings()
     await page.getByLabel('Voz', { exact: true }).selectOption('male')
+    const ahead = page.getByLabel(/Pensar enquanto eu falo/)
+    expect(await ahead.isChecked()).toBe(true)
+    await ahead.uncheck()
+    expect((await runtimes())[0].settings.thinkAhead).toBe(false)
     await page.getByLabel(/Pensar antes/).selectOption('0')
+    expect(await ahead.isDisabled()).toBe(true) // sem pensar, não há o que adiantar
     await page.getByLabel(/Estou de fones/).check()
     await page.getByLabel(/Dizer “aham”/).check()
     let [first] = await runtimes()

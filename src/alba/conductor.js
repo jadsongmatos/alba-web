@@ -8,11 +8,13 @@ export const K = {
   prefetch: .1, sure: .8, hold: .4, sureHold: .3, giveUp: 1, duckAfter: .25, duckGain: .25, yieldAfter: .65, fade: .2,
   collision: .8, collisionYield: .25, collisionYieldSpk: .4, secondBurst: 2.5, ahamGap: 4, ahamGain: .4,
 }
+// Para pensar enquanto ouve: a voz e a pausa mínimas, em segundos, para um pedaço da vez se fechar
+export const PIECE = { voiced: 1, rest: .3 }
 
 /**
  * ear, brain, out (voz) e soft (aham): função que envia uma mensagem. settings: AlbaSettings, lido na hora.
  * view: mode(modo) | hears(a pessoa começou a falar: o que já se entendeu desta vez, ou ''; null quando ela para)
- *       | starts(resposta, rtf) | says(resposta, texto até aqui) | ends(resposta, texto, interrompida)
+ *       | ponders(ela pensa enquanto a vez ainda é da pessoa) | starts(resposta, rtf) | says(resposta, texto até aqui) | ends(resposta, texto, interrompida)
  *       | chunk(som que foi para o alto-falante) | fail(mensagem)
  */
 export function createConductor({ settings, ear, brain, out, soft, view, now = () => performance.now() / 1000 }) {
@@ -37,25 +39,43 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
 
   let on = false, hits = 0, voiced = 0, silence = 9, from = null, epoch = 0, asked = 0, score = 0, commit = false, reply = null
   let recent = [], ducked = false, burst = -9, overFrom = null, burstFrom = null, lastAham = -9
+  // Pensar enquanto ouve (ahead): em vez da vez inteira a cada tentativa, o cérebro recebe um pedaço por pausa e guarda o que já
+  // entendeu e pensou. piece: k, o número; cut, onde começa na fita; voiced, quanto há de voz nele; end, onde foi enviado
+  let ahead = false, turns = 0, piece = { k: 0 }, musing = false
   const joined = r => r.lines.map(l => l.text).join(LANGS[lang].join)
   const play = pcm => { out({ t: 'pcm', pcm }); view.chunk(pcm) }
 
-  function newTurn() { from = null; voiced = 0; commit = false; score = 0; asked = 0; epoch++; partial = '' }
+  function newTurn() { from = null; voiced = 0; commit = false; score = 0; asked = 0; epoch++; reopen() }
+  function reopen() { turns++; piece = { k: 0, cut: from, voiced, end: 0 }; partial = ''; ahead = settings.thinkAhead !== false }
   function begin(input) { // escreve e fala a resposta, ainda sem tocar
     if (reply) cancel()
-    reply = { id: ++jobs, lines: [], pcm: [], secs: 0, queued: 0, played: 0, out: false, ended: false, heard: null, t0: now(), typed: !!input.text }
+    expect(!!input.text)
+    brain({ t: 'reply', id: reply.id, ...input, ...context() })
+  }
+  function expect(typed) { reply = { id: ++jobs, lines: [], pcm: [], secs: 0, queued: 0, played: 0, out: false, ended: false, heard: null, t0: now(), typed } }
+  function context() {
     const hist = log.length > 24 ? log.slice(log.length - 12 + (log[log.length - 12].role === 'user' ? 0 : 1)) : log
     if (hist !== log) log.splice(0, log.length - hist.length)
-    brain({ t: 'reply', id: reply.id, ...input, history: hist.slice(), system, lang, voice: settings.voice, think: settings.think })
+    return { history: hist.slice(), system, lang, voice: settings.voice, think: settings.think }
   }
   function cancel() { brain({ t: 'cancel' }); reply = null }
+  const send = m => brain({ turn: turns, ...m, ...context() })
+  function hear(must) { // manda o pedaço em aberto; curto demais, espera o seguinte. Sem pensar não há o que adiantar
+    if (piece.end || piece.voiced < (must ? .16 : settings.think ? PIECE.voiced : Infinity)) return
+    piece.end = tape.n
+    send({ t: 'hear', k: piece.k, pcm: tape.cut(piece.cut) })
+  }
+  function seal(at) { piece = { k: piece.k + 1, cut: at, voiced: 0, end: 0 } }
+  function answer() { hear(true); expect(from === null); send({ t: 'answer', id: reply.id }) }
   function release() { // começa a tocar
     const r = reply
     if (!r || r.out || r.heard === null) return
-    if (!r.typed && (!commit || on || silence < (score >= K.sure ? K.sureHold : K.hold))) return
+    if ((ahead ? from !== null : !r.typed) && (!commit || on || silence < (score >= K.sure ? K.sureHold : K.hold))) return
     if (r.ended && !r.lines.length) { reply = null; newTurn(); return } // não era fala: esquece
-    // se a máquina fala mais devagar que o tempo real, junta som antes para não engasgar
-    const est = (r.lines[0]?.text.length || 40) * LANGS[lang].cps, need = r.ended ? 0 : Math.max(.24, (rtf - .9) * est + .24)
+    // se a máquina fala mais devagar que o tempo real, junta som antes para não engasgar. O primeiro bloco tem 0,22 s e o segundo,
+    // 0,48: só dá para tocar com o primeiro se o segundo fica pronto antes de ele acabar
+    const est = (r.lines[0]?.text.length || 40) * LANGS[lang].cps
+    const need = r.ended ? 0 : rtf < .45 ? .22 : Math.max(.24, (rtf - .9) * est + .24)
     if (!r.pcm.length || r.secs < need) return
     r.out = true
     r.start = now()
@@ -98,6 +118,7 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
     score = 0
     commit = false
     epoch++
+    reopen()
   }
   function finish() {
     const r = reply
@@ -109,6 +130,7 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
     overFrom = null
     recent = []
     epoch++
+    reopen()
   }
 
   function onFrame({ p, rms: _, pcm }) {
@@ -117,9 +139,9 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
     const talking = !!(reply && reply.out), phones = settings.headphones
     const bar = talking && !phones ? .7 : .5 // com caixa de som, o resto de eco não pode passar por voz
     hits = p >= bar ? hits + 1 : p < K.vadOff ? 0 : hits
-    const was = on
+    const was = on, rest = silence
     on = on ? p >= K.vadOff : hits >= 2
-    if (on) { silence = 0; voiced += K.frame } else silence += K.frame
+    if (on) { silence = 0; voiced += K.frame; piece.voiced += K.frame } else silence += K.frame
     if (on !== was) view.hears(on ? partial : null)
     if (talking) { // os dois ao mesmo tempo
       recent.push(on ? K.frame : 0)
@@ -138,8 +160,13 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
       return state()
     }
     if (on && !was) { // começou, ou continuou depois de uma pausa
-      if (from === null) { from = tape.n - (K.preroll * 16000 | 0) - 1024; voiced = 0 }
-      if (reply && !reply.typed) cancel()
+      const start = tape.n - (K.preroll * 16000 | 0) - 1024
+      if (from === null) { from = piece.cut = start; voiced = piece.voiced = 0; if (!piece.k) ahead = settings.thinkAhead !== false }
+      if (reply && (ahead || !reply.typed)) cancel()
+      if (piece.end) { // continuou: o pedaço enviado se fecha, ou será transcrito de novo junto com o que vem
+        if (settings.think && piece.voiced >= PIECE.voiced && rest >= PIECE.rest) seal(Math.max(piece.end, start))
+        piece.end = 0
+      }
       commit = false
       asked = 0
       score = 0
@@ -150,7 +177,7 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
         ear({ t: 'turn', k: [epoch, asked], pcm: tape.cut(Math.max(from, tape.n - 128000)) })
         asked++
       }
-      if (silence >= K.giveUp && !commit) { if (voiced < .16) newTurn(); else { commit = true; if (!reply) begin({ pcm: tape.cut(from) }) } }
+      if (silence >= K.giveUp && !commit) { if (voiced < .16 && !piece.k) newTurn(); else { commit = true; if (!reply) ahead ? answer() : begin({ pcm: tape.cut(from) }) } }
       release()
     }
     if (reply && reply.typed) release()
@@ -159,7 +186,11 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
   function onTurn({ k: [e, i], s }) {
     if (!live || e !== epoch || on || from === null || (reply && reply.out)) return
     score = s
-    if (voiced >= .16) { if (s >= K.prefetch && !reply) begin({ pcm: tape.cut(from) }); if (s >= K.bars[i][1]) commit = true }
+    if (voiced >= .16) {
+      if (ahead) hear()
+      if (s >= K.prefetch && !reply) ahead ? answer() : begin({ pcm: tape.cut(from) })
+      if (s >= K.bars[i][1]) commit = true
+    }
     if (settings.backchannel && sounds.length && s < .15 && voiced > 3 && silence < .5 && now() - lastAham > K.ahamGap) {
       lastAham = now()
       soft({ t: 'new' })
@@ -171,11 +202,13 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
   }
   function onBrain(d) {
     if (d.t === 'sounds') { sounds = d.out; return }
-    if (d.t === 'err') view.fail(d.m)
+    if (d.t === 'text') { if (d.turn === turns) { partial = d.text; if (on) view.hears(partial) } return }
+    if (d.t === 'pondering') { musing = d.active; return state() }
+    if (d.t === 'err') { view.fail(d.m); if (d.turn === turns && d.id === undefined) newTurn() }
     const r = reply
     if (!r || d.id !== r.id) return
     if (d.t === 'err') { if (!r.out) { reply = null; newTurn() } else r.ended = true }
-    if (d.t === 'heard') { r.heard = d.text; if (!r.typed) partial = d.text }
+    if (d.t === 'heard') { r.heard = d.text; r.said = d.said ?? (r.typed ? '' : d.text); if (r.said) partial = r.said }
     if (d.t === 'thought') r.thought = d
     if (d.t === 'line') { r.lines[d.i] = { text: d.text, n: 0, done: false }; if (r.out) view.says(r, joined(r)) }
     if (d.t === 'pcm') {
@@ -196,7 +229,10 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
     if (r.ended && d.queued === r.queued && d.played >= r.queued) finish()
     state()
   }
-  function state() { view.mode(!live ? 'idle' : reply && reply.out ? 'speaking' : on ? 'listening' : reply ? 'thinking' : 'idle') }
+  function state() {
+    view.ponders(live && musing && !commit)
+    view.mode(!live ? 'idle' : reply && reply.out ? 'speaking' : on ? 'listening' : reply ? 'thinking' : 'idle')
+  }
 
   return {
     log, onFrame, onTurn, onBrain, onOut,
@@ -208,16 +244,31 @@ export function createConductor({ settings, ear, brain, out, soft, view, now = (
       on = false
       hits = 0
       silence = 9
+      musing = false
       newTurn()
       live = true
       this.askSounds()
     },
-    stop() { live = false; if (reply) cancel(); state() },
+    stop() { live = false; if (reply) cancel(); if (ahead) brain({ t: 'forget' }); state() },
     instruct(s) { system = s },
-    say(text) { if (!live || !text) return; if (reply && reply.out) interrupt(); newTurn(); begin({ text }); state() },
+    say(text) {
+      if (!live || !text) return
+      if (reply && reply.out) interrupt()
+      if (from === null && !piece.k) ahead = settings.thinkAhead !== false // vez nova: vale a opção de agora
+      if (!ahead) { newTurn(); begin({ text }) } else { // junta-se ao que ela já escreveu ou disse e ainda não teve resposta
+        if (reply) cancel()
+        if (from !== null) hear(true)
+        if (piece.end) seal(tape.n)
+        send({ t: 'hear', k: piece.k, text, typed: true })
+        seal(tape.n)
+        if (!on) { commit = from !== null; answer() } // falando ainda, a resposta espera ela parar
+      }
+      state()
+    },
     hush() { // interromper pelo botão; se a pessoa já está falando, a vez dela continua
       if (!live || !reply) return
       if (reply.out) interrupt(); else cancel()
+      if (ahead) brain({ t: 'forget' })
       if (!on) newTurn()
       state()
     },

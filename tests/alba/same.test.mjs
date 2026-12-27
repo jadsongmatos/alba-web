@@ -91,9 +91,9 @@ else describe('igual à página original', () => {
     test('as mesmas decisões em 24 conversas sorteadas de 2 minutos', { timeout: 60_000 }, () => {
       const count = {}
       for (let seed = 1; seed <= 24; seed++) {
-        const r = random(seed * 977), settings = { lang: ['pt', 'en', 'ja'][seed % 3], voice: 'female', think: [0, 150, 600][seed % 3], headphones: r() < .5, backchannel: r() < .5 }
+        const r = random(seed * 977), settings = { lang: ['pt', 'en', 'ja'][seed % 3], voice: 'female', think: [0, 150, 600][seed % 3], thinkAhead: false, headphones: r() < .5, backchannel: r() < .5 }
         const ours = x => {
-          Object.assign(x.view, { mode() {}, hears() {}, chunk() {}, starts: r => x.view.shown.push({ who: 'you', textContent: r.heard }, { who: 'alba' }) })
+          Object.assign(x.view, { mode() {}, hears() {}, ponders() {}, chunk() {}, starts: r => x.view.shown.push({ who: 'you', textContent: r.heard }, { who: 'alba' }) })
           x.view.says = (_, t) => { x.view.shown.at(-1).textContent = t }
           x.view.ends = (_, t, cut) => { x.view.shown.at(-1).textContent = !cut ? t : t === '…' ? '(interrompida)' : t + ' (interrompida)' }
           // o original pede os sons no start() da tela, fora do condutor; aqui quem testa os entrega

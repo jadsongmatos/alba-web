@@ -40,8 +40,17 @@ export const number = x => {
   const [a, b] = x.replace(/\.(?=\d{3})/g, '').split(','), i = a.length > 12 || (a.length > 1 && a[0] === '0') ? digits(a) : words(+a)
   return b ? i + ' vírgula ' + (b[0] === '0' || b.length > 3 ? digits(b) : words(+b)) : i
 }
-const hour = h => words(+h).replace(/um$/, 'uma').replace(/dois$/, 'duas') // hora é feminina: uma, duas, vinte e uma
+// uma, duas, duzentas; milhão é masculino, então o que vem antes dele não muda: dois milhões duzentas mil
+const feminine = s => {
+  const [, head = '', tail] = /^(.*ilh(?:ão|ões) ?)?(.*)$/.exec(s)
+  return head + tail.replace(/\bum\b/g, 'uma').replace(/\bdois\b/g, 'duas').replace(/entos\b/g, 'entas')
+}
+// o gênero da palavra depois do número, pela terminação; na dúvida, masculino
+const FEM = /(?:as?|[çs]ão|[çs]ões|dades?|ge(?:m|ns)|vez(?:es)?|colher(?:es)?|mulher(?:es)?|noites?|tardes?|partes?|árvores?|frases?|chaves?|cores|flores)$/iu
+const NOT_FEM = /^(?:são|(?:tri|(?:quar|cinqu|sess|set|oit|nov)e)nta|[ao]s?|[dn]as?|pelas?|para|mas|cada|umas?|[ae]las?|ess?as?|estas?|era|fora|contra|ainda|agora|nunca|dias?|coraç(?:ão|ões)|mapas?|planetas?|(?:mili|quilo)?gramas?|\p{L}*(?:[eo]|gra|cli)mas?)$/iu
+const hour = h => feminine(words(+h))
 const hours = h => hour(h) + (+h === 1 ? ' hora' : ' horas')
+const day = d => +d === 1 ? 'primeiro' : words(+d)
 const ordinal = (n, a) => [O10[n / 10 | 0], O1[n % 10]].filter(Boolean).map(w => a ? w.slice(0, -1) + 'a' : w).join(' ')
 
 export const spoken = t => t
@@ -49,14 +58,22 @@ export const spoken = t => t
     (n === '1' && s === 'mil' ? s : number(n) + ' ' + s) + (s === 'mil' ? ' reais' : ' de reais'))
   .replace(/R\$\s?(\d[\d.]*)(?:,(\d\d))?(?!\d)/g, (_, a, c) => {
     const d = /\.$/.test(a), v = a.replace(/\./g, '')
-    return number(v) + (+v === 1 ? ' real' : +v && +v % 1e6 === 0 ? ' de reais' : ' reais') + (+c ? ` e ${words(+c)} centavos` : '') + (d ? '.' : '')
+    const cents = +c ? words(+c) + (+c === 1 ? ' centavo' : ' centavos') : ''
+    const reais = number(v) + (+v === 1 ? ' real' : +v && +v % 1e6 === 0 ? ' de reais' : ' reais')
+    return (cents && !+v ? cents : reais + (cents && ' e ' + cents)) + (d ? '.' : '')
   })
   .replace(/(?<![\d/])(0?[1-9]|[12]\d|3[01])\/(0?[1-9]|1[0-2])\/(\d{4}|\d\d)(?![\d/])/g, (_, d, m, y) =>
-    `${+d === 1 ? 'primeiro' : words(+d)} de ${MONTHS[m - 1]} de ${words(+y)}`)
-  .replace(/\b(\d{1,2})(?::|h)([0-5]\d)\b/g, (_, h, m) => +m ? hour(h) + ' e ' + words(+m) : hours(h))
+    `${day(d)} de ${MONTHS[m - 1]} de ${words(+y)}`)
+  // sem o ano, pode ser fração ou nota: só é data com um zero na frente (12/03) ou depois de uma palavra que peça data (dia 11/12)
+  .replace(/(?<![\d/])(?<!\d[.,])(0?[1-9]|[12]\d|3[01])\/(0?[1-9]|1[0-2])(?![\d/])/g, (all, d, m, at, s) =>
+    /^0|\/0/.test(all) || /(?:^|\s)(?:dia|em|até|desde)\s$/i.test(s.slice(0, at)) ? `${day(d)} de ${MONTHS[m - 1]}` : all)
+  .replace(/\b(\d{1,2})(?::|h)([0-5]\d)(?:\s?min(?:utos)?)?\b/g, (_, h, m) => +m ? hour(h) + ' e ' + words(+m) : hours(h))
   .replace(/(?<![\d.,])(\d{1,2})\s?h\b/g, (_, h) => hours(h))
+  .replace(/(?<![\d.,:])(\d{1,2})(?=\s+da\s+(?:manhã|tarde|noite|madrugada)(?!\p{L}))/gu, (_, h) => hour(h))
+  .replace(/(?<![\d.,/])([1-9]\d{0,2}(?:\.?\d{3})*)(?=\s+(\p{L}+))/gu, (n, _, w) => n.length < 13 && FEM.test(w) && !NOT_FEM.test(w) ? feminine(number(n)) : n)
   .replace(/(?<![\d.,])([1-9]\d?)([ºª])(?!\s?C(?!\p{L}))/gu, (_, n, g) => ordinal(+n, g === 'ª'))
   .replace(/\d+(?:\.\d{3})*(?:,\d+)?/g, x => number(x)).replace(/\s?%/g, ' por cento')
   // há quem escreva º no lugar de °; seguido de uma letra que não seja o C, o espaço continua lá
   .replace(/\s?(?:°(?:\s?C(?!\p{L}))?|º\s?C(?!\p{L}))(\p{L})?/gu, (_, l) => ' graus' + (l ? ' ' + l : ''))
+  .replace(/(?<!\be )\bum graus/g, 'um grau')
   .replace(/\s×\s/g, ' vezes ').replace(/\s=\s/g, ' é igual a ').replace(/\s\+\s/g, ' mais ')

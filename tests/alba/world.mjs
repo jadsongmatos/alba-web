@@ -8,7 +8,7 @@ export const random = seed => () => { // mulberry32
 }
 const total = x => { let s = 0; for (let i = 0; i < x.length; i += 7) s += x[i] * (i % 1000); return s }
 const light = m => m && typeof m === 'object' ? m instanceof Float32Array ? `som ${m.length} ${total(m)}` :
-  Array.isArray(m) ? m.map(light) : Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'el' && k !== 'thought').map(([k, v]) => [k, light(v)])) : m
+  Array.isArray(m) ? m.map(light) : Object.fromEntries(Object.entries(m).filter(([k]) => !['el', 'thought', 'said'].includes(k)).map(([k, v]) => [k, light(v)])) : m
 const PHRASES = ['Oi.', 'Claro, eu conto uma história comprida para você agora.', 'E depois?', 'Isso mesmo, faz todo o sentido.', '今日は晴れです。']
 
 /** makes: [cria o primeiro, cria o segundo]. frames: probabilidades do VAD gravadas, ou a quantidade a sortear */
@@ -50,7 +50,7 @@ export function duel(makes, { seed, frames, settings, Voz, sounds = [] }) {
         if (m.think) say(t += between(50, 400), { t: 'thought', text: 'Com isso, ela quer conversar.', ms: 300 })
         if (rnd() < .06) { say(t += 50, { t: 'err', m: 'modelo: falhou' }); continue }
         for (let i = 0, n = silent ? 0 : 1 + (rnd() * 3 | 0); i < n; i++) {
-          const text = pick(PHRASES), rtf = between(.3, 1.6)
+          const text = pick(PHRASES), rtf = between(.45, 1.6) // abaixo disso, o porte começa a falar antes: protocol.test.mjs
           say(t += between(50, 500), { t: 'line', i, text })
           for (let k = 0, blocks = 1 + (rnd() * 5 | 0); k < blocks; k++) say(t += between(50, 500 * rtf), { t: 'pcm', i, pcm: new Float32Array(k ? 11520 : 5280).fill(rnd()) })
           say(t += 5, { t: 'spoke', i, rtf })

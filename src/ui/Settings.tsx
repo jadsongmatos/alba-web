@@ -41,10 +41,10 @@ function Field<T extends string | number>({ label, value, options, onChange, dis
   )
 }
 
-function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
+function Check({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
   return (
     <label className="check">
-      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
       {label}
     </label>
   )
@@ -113,6 +113,12 @@ export function Settings() {
           { value: 600, text: 'Bastante: demora mais' },
         ]}
         onChange={(think) => change({ think })}
+      />
+      <Check
+        label="Pensar enquanto eu falo: continuar falando não apaga o que ela já pensou"
+        checked={settings.thinkAhead !== false && settings.think > 0}
+        disabled={settings.think === 0}
+        onChange={(thinkAhead) => change({ thinkAhead })}
       />
       <Check
         label="Estou de fones: interromper fica mais fácil"

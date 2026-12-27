@@ -55,7 +55,7 @@ const ready = (w: Worker, name: string, load: object, on: (d: any) => void) => n
 export const createAlba: CreateAlba = initial => { // nada começa aqui: o StrictMode pode criar um motor e jogar fora
   const settings: AlbaSettings = { ...initial }
   const listeners = new Set<{ f: (e: AlbaEvent) => void }>()
-  let models: Models | null = null, talk: Talk | null = null
+  let models: Models | null = null, talk: Talk | null = null, pondering = false
 
   const tell = (e: AlbaEvent) => { for (const l of [...listeners]) try { l.f(e) } catch (x) { console.error(x) } }
   const fail = (m: string) => { console.error(m); talk?.emit('error', { error: Error(m) }) }
@@ -69,9 +69,10 @@ export const createAlba: CreateAlba = initial => { // nada começa aqui: o Stric
     view: {
       fail,
       mode: (m: RealtimeMode) => talk?.mode(m),
+      ponders: (active: boolean) => { if (active !== pondering) tell({ type: 'pondering', active: pondering = active }) },
       hears: (text: string | null) => talk?.emit('transcript', { role: 'user', transcript: text ?? '', isFinal: text === null }), // final e vazio só limpa
       starts(r: any, rtf: number) {
-        if (!r.typed) talk?.emit('transcript', { role: 'user', transcript: r.heard, isFinal: true }) // o escrito, o cliente já mostrou
+        if (r.said) talk?.emit('transcript', { role: 'user', transcript: r.said, isFinal: true }) // o escrito, o cliente já mostrou
         if (r.thought?.text) tell({ type: 'thought', text: r.thought.text, ms: r.thought.ms })
         tell({ type: 'timing', lag: r.lag, rtf })
       },
@@ -113,7 +114,7 @@ export const createAlba: CreateAlba = initial => { // nada começa aqui: o Stric
       }, d => {
         if (d.t === 'note') tell({ type: 'step', text: d.m + '…' })
         else if (d.t === 'load') tell({ type: 'download', got: d.got, total: d.total, file: d.file })
-        else if (d.t !== 'err' || d.id !== undefined) conductor.onBrain(d)
+        else if (d.t !== 'err' || d.id !== undefined || d.turn !== undefined) conductor.onBrain(d)
         else err(d)
       }),
       ready(m.ear, 'ouvido', { t: 'load', turn: TURN }, d => d.t === 'frame' ? conductor.onFrame(d) : d.t === 'turn' ? conductor.onTurn(d) : err(d)),
@@ -152,7 +153,7 @@ export const createAlba: CreateAlba = initial => { // nada começa aqui: o Stric
     const unsupported = (what: string) => { if (up) fail(`Este modelo não aceita ${what}.`) }
 
     // antes do download, para já saber; sem microfone, a conversa segue por escrito e a voz continua saindo
-    const openMic = () => asking ??= (async () => {
+    const askMic = async () => {
       try {
         const got = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
         got.then(s => { if (signal.aborted) s.getTracks().forEach(t => t.stop()) }, () => {})
@@ -166,8 +167,9 @@ export const createAlba: CreateAlba = initial => { // nada começa aqui: o Stric
           site ? 'O microfone está bloqueado para este site: libere no cadeado ao lado do endereço e toque em Encerrar e Começar' :
             `Aberta deste jeito (${location.protocol}//), a página não pode pedir o microfone. Abra por um endereço https:// ou http://localhost`
         tell({ type: 'no-microphone', text: `${text} [${name}]. Você pode conversar por escrito, e a Alba responde em voz.` })
-      } finally { asking = null }
-    })()
+      }
+    }
+    const openMic = () => asking ??= askMic().finally(() => { asking = null })
     const listen = () => { const port = me.audio!.listen(stream!); models!.ear.postMessage({ t: 'mic', port }, [port]) }
 
     const connection: RealtimeConnection = {

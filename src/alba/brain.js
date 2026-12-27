@@ -1,14 +1,20 @@
 // Cérebro: os quatro grafos do LFM3-Audio, na GPU. Um modelo, três papéis: fala -> texto, texto -> texto e texto -> fala.
 // Separado do worker, e com a biblioteca vinda de fora, para ser testado com sessões falsas ou no Node
 import { FFT, hann, logMel, melBank } from './dsp.js'
-import { LANGS } from './languages.js'
+import { AHEAD, LANGS } from './languages.js'
 import { circling, clean, piece, spoken } from './text.js'
 import { SIDE, variant } from './variants.js'
 
 const ID = { bos: 124894, end: 124900, think: 124901, thinkEnd: 124902, audio: 125031, frame: 125032, audioStart: 125012, textEnd: 125014, mixed: 125015 }
 const ENDS = [ID.end, ID.textEnd, ID.thinkEnd]
 const EOS = 2016, Q = 12, V = 2017, CTX = 20 // CTX: quadros de contexto com que o codec em blocos dá o mesmo som que inteiro
+const EARLY = .5 // de tudo o que ela pode pensar, quanto se gasta com a vez ainda aberta; o resto fica para o que vier no fim
+// frase que já trata da resposta, da pergunta ou cita uma fala: ali a anotação deixou de ser anotação
+const REHEARSAL = /["“”„«»「」]|resp[ou]|pergunt|pregunt|answer|repl[yi]|question|répon|antwort|frage|rispo|domand|答|質問|问题|답|질문/i
+const ENDED = /([.!?。！？]["”」)]*|\n)$/
 class Cut extends Error {}
+const block = (role, text) => `<|im_start|>${role}\n${text}<|im_end|>\n`
+const letters = t => /[\p{L}\p{N}]/u.test(t)
 const starts = (a, b) => a.length <= b.length && a.every((x, i) => x === b[i])
 const F1280 = new FFT(1280), H1280 = hann(1280)
 
@@ -84,7 +90,7 @@ export function createBrain({ ort, Tokenizer, load, post }) {
         ids.push(b)
         r = await step([b], r.c)
         const t = dec(ids)
-        if (/([.!?。！？]["”」)]*|\n)$/.test(t) && (ids.length >= j.think || circling(t))) break
+        if (ENDED.test(t) && (ids.length >= j.think || circling(t))) break
       }
       ok = true
     } finally { if (!ok) drop(r.c) }
@@ -210,24 +216,27 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     let text = j.text
     if (j.pcm) { text = await transcribe(j, j.pcm); await alive(j) }
     post({ t: 'heard', id: j.id, text, ms: performance.now() - t0 })
-    if (!/[\p{L}\p{N}]/u.test(text)) { post({ t: 'end', id: j.id }); return }
-    const turn = (r, x) => `<|im_start|>${r}\n${x}<|im_end|>\n`
-    // pedaço a pedaço, para que os mesmos turnos deem sempre os mesmos números
-    const ids = [ID.bos, ...enc(turn('system', j.system + (j.think ? LANGS[j.lang].think : '')))]
-    for (const m of j.history) ids.push(...(m.role === 'user' ? enc(turn('user', m.text) + '<|im_start|>assistant\n') : [...enc(m.text), ...enc('<|im_end|>\n')]))
-    ids.push(...enc(turn('user', text) + '<|im_start|>assistant\n'))
-    let c = await upTo(ids), open = '<think></think>'
+    if (!letters(text)) { post({ t: 'end', id: j.id }); return }
+    let c = await upTo([...before(j), ...enc(block('user', text) + '<|im_start|>assistant\n')]), open = '<think></think>'
     if (j.think) { // o fechamento é sempre escrito por nós, para separar bem o pensamento da resposta
       const t = performance.now(), h = await ponder(j, c, text)
       c = h.c
       open = LANGS[j.lang].close + '</think>\n'
       post({ t: 'thought', id: j.id, text: h.text, ms: performance.now() - t })
     }
+    await utter(j, c, open)
+  }
+  function before(j) { // a conversa até a vez atual, pedaço a pedaço, para que os mesmos turnos deem sempre os mesmos números
+    const ids = [ID.bos, ...enc(block('system', j.system + (j.think ? LANGS[j.lang].think : '')))]
+    for (const m of j.history) ids.push(...(m.role === 'user' ? enc(block('user', m.text) + '<|im_start|>assistant\n') : [...enc(m.text), ...enc('<|im_end|>\n')]))
+    return ids
+  }
+  async function utter(j, c, open) { // escreve a resposta e fala cada frase assim que ela fica pronta
     let at = 0, n = 0, cost = 0, secs = 0
     const said = new Set()
     const voice = async raw => {
       const s = clean(raw)
-      if (!/[\p{L}\p{N}]/u.test(s) || said.has(s)) return
+      if (!letters(s) || said.has(s)) return
       said.add(s)
       const i = n++
       post({ t: 'line', id: j.id, i, text: s })
@@ -242,6 +251,147 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     }, true)
     await voice(all.slice(at))
     post({ t: 'end', id: j.id })
+  }
+
+  /* ---------- pensar enquanto a pessoa fala ---------- */
+  // A vez dela chega em pedaços numerados; um número repetido substitui o de antes. O texto e o pensamento valem até a vez
+  // acabar: quando ela continua, só a resposta que vinha sendo preparada é descartada
+  let vez = null
+  function enter(d) {
+    if (vez?.id !== d.turn) {
+      leave()
+      const { turn: id, history, system, lang, think } = d
+      // parts: textos; notes: o que ela anotou com a vez aberta, um trecho para cada vez que se ouviu mais; from: o primeiro
+      // pedaço sem anotação; goal: o pensamento de quando a resposta é pedida, que vale enquanto o texto não muda
+      vez = { id, history, system, lang, think, parts: [], notes: [], from: 0, noted: true, goal: null, ms: 0, inbox: [], hearing: null, job: null, c: null, v: null, phase: null }
+    }
+    return vez
+  }
+  function leave() { // a vez acabou: para o que ela pediu e devolve a memória
+    const t = vez
+    vez = null
+    if (!t) return
+    t.over = true
+    for (const x of [t.job, t.hearing, ...t.inbox]) if (x) x.dead = true
+    queue = queue.then(() => fade(t))
+  }
+  const fade = t => { drop(t.c); t.c = null }
+  const attend = t => {
+    if (t.busy) return
+    t.busy = true
+    queue = queue.then(() => serve(t)).catch(e => { post({ t: 'err', id: t.job?.id, turn: t.id, m: 'modelo: ' + (e.message || e) }); if (vez === t) leave() }).finally(() => { t.busy = false })
+  }
+  async function serve(t) { // transcrever vem antes de pensar, e pensar antes de responder
+    while (!t.over) {
+      const p = t.hearing = t.inbox.shift()
+      if (p) { await take(t, p); t.hearing = null; continue }
+      if (await muse(t)) continue
+      const j = t.job
+      if (!j) return
+      if (!j.dead) try { await answer(t, j) } catch (e) { if (!(e instanceof Cut)) throw e }
+      if (t.job === j) t.job = null
+    }
+  }
+  // o texto da vez, já separado como vai para o modelo; o que foi escrito ocupa a própria linha
+  function phrases(t, from = 0, spokenOnly = false) {
+    const out = []
+    let last = null
+    for (const p of t.parts.slice(from)) if (p?.text && !(spokenOnly && p.typed)) { out.push((!last ? '' : last.typed || p.typed ? '\n' : LANGS[t.lang].join) + p.text); last = p }
+    return out
+  }
+  async function take(t, p) { // um pedaço novo: transcreve, se for som, e junta ao texto
+    let text = p.text
+    if (p.pcm) try { text = await transcribe(p, p.pcm) } catch (e) { if (e instanceof Cut) return; throw e }
+    const old = phrases(t).join('')
+    t.parts.length = Math.min(t.parts.length, p.k)
+    t.parts[p.k] = { text: letters(text) ? text : '', typed: p.typed }
+    if (phrases(t).join('') === old) return
+    t.from = Math.min(t.from, p.k)
+    t.noted = false
+    t.goal = null
+    fade(t)
+    post({ t: 'text', turn: t.id, text: phrases(t, 0, true).join('') })
+  }
+  const asked = t => !!t.job && !t.job.dead
+  const spent = t => t.notes.reduce((n, x) => n + x.ids.length, 0)
+  // O modelo lê primeiro o texto da vez e depois o pensamento, como sempre. Com a vez aberta, ela só anota: dizer já o que a
+  // pessoa quer levaria a ensaiar uma resposta que ainda vai mudar. Pedida a resposta, cita a fala inteira e segue com "ela quer..."
+  async function focus(t) {
+    const phase = asked(t) ? 'goal' : 'notes', l = LANGS[t.lang], a = AHEAD[t.lang], rest = []
+    if (t.c && t.phase === phase) return
+    const texts = phrases(t), last = t.notes.at(-1)
+    let c = t.c
+    if (phase === 'goal' && last?.ids.length === 0) { t.notes.pop(); t.from = Math.min(t.from, last.from); fade(t); c = null } // não chegou a anotar nada
+    if (phase === 'notes' && t.think && t.from < Infinity) {
+      const n = last && !last.ids.length ? last : { ids: [], from: Infinity }
+      if (n !== last) t.notes.push(n)
+      n.from = Math.min(n.from, t.from)
+      n.quote = phrases(t, n.from).join('')
+      t.from = Infinity
+    }
+    if (!c || phase === 'notes') { // das anotações para o fim, é só seguir; o resto se monta a partir do texto
+      fade(t)
+      const ids = before(t)
+      texts.forEach((x, i) => ids.push(...enc((i ? '' : '<|im_start|>user\n') + x)))
+      // da conversa, ficam só a memória deste texto e a do maior começo dele, que serve se o último pedaço mudar
+      let prior = null
+      for (const s of snaps) if (s.talk && s.ids.length < ids.length && starts(s.ids, ids) && !(prior?.ids.length > s.ids.length)) prior = s
+      snaps = snaps.filter(s => !s.talk || s === prior || (s.ids.length === ids.length && starts(s.ids, ids)) || drop(s.c))
+      c = await upTo(ids)
+      snaps.at(-1).talk = true
+      rest.push(...enc('<|im_end|>\n<|im_start|>assistant\n'), ...(t.think ? [ID.think] : []))
+      t.notes.forEach((n, i) => rest.push(...enc(lead(t, i)), ...n.ids))
+    }
+    if (phase === 'goal' && t.think) {
+      t.goal ??= { ids: [], done: false }
+      rest.push(...enc((t.notes.length ? dots(t) + a.done(texts.join('')) : l.lead(texts.join(''))) + l.who), ...t.goal.ids)
+    }
+    t.c = null
+    const r = await prefill(rest, c)
+    t.c = r.c
+    t.v = r.v
+    t.phase = phase
+  }
+  const dots = (t, i = t.notes.length) => i && !/([.!?…。！？]["”」)]*|\n)$/.test(dec(t.notes[i - 1].ids)) ? '…' : '' // anotação cortada no meio de uma frase
+  const lead = (t, i) => { const a = AHEAD[t.lang], n = t.notes[i]; return dots(t, i) + (i ? a.more : a.open)(n.quote) + a.note }
+  async function muse(t) { // pensa até o limite ou até acabar; devolve true se há o que rever antes: outro pedaço, ou a resposta pedida ou retirada
+    const goal = asked(t), t0 = performance.now(), after = goal && spent(t) > 0
+    const limit = !goal ? t.think * EARLY : after ? t.think * (1 - EARLY) : t.think, most = (after ? t.think - spent(t) : limit) + 60
+    if (!t.think || !phrases(t).length || (goal ? t.goal?.done : t.noted || spent(t) >= limit)) return false
+    post({ t: 'pondering', active: true })
+    try {
+      await focus(t)
+      const ids = goal ? t.goal.ids : t.notes.at(-1).ids
+      const past = goal ? '' : t.notes.slice(0, -1).map(n => dec(n.ids) + '\n').join('') // repetir uma anotação no fim não é andar em círculos
+      for (;;) {
+        await tick()
+        if (t.over || t.inbox.length || asked(t) !== goal) return true
+        const b = best(t.v, [ID.think]), made = () => goal ? ids.length : spent(t)
+        if (ENDS.includes(b) || made() >= most) break
+        ids.push(b)
+        const r = await step([b], t.c)
+        t.c = r.c
+        t.v = r.v
+        const text = dec(ids), now = text.split(/(?<=[.!?。！？]["”」)]*\s|[。！？]|\n)/).at(-1) // now: a frase em curso
+        if (!goal && REHEARSAL.test(now)) { ids.splice(0, Infinity, ...enc(text.slice(0, text.length - now.length).trimEnd())); fade(t); break } // ela sai
+        if (ENDED.test(text) && ((made() >= limit && !(after && /\d/.test(now))) || circling(past + text))) break // uma conta não se corta no meio
+      }
+      if (goal) t.goal.done = true; else t.noted = true
+      return false
+    } finally { t.ms += performance.now() - t0; post({ t: 'pondering', active: false }) }
+  }
+  const thought = t => { // para a tela: sem repetir a fala inteira
+    const notes = t.notes.map((n, i) => (i ? lead(t, i) : AHEAD[t.lang].note) + dec(n.ids)).join('')
+    return (notes && notes + dots(t) + '\n') + (LANGS[t.lang].who + dec(t.goal.ids)).trim()
+  }
+  async function answer(t, j) {
+    const text = phrases(t).join('')
+    post({ t: 'heard', id: j.id, text, said: phrases(t, 0, true).join('') })
+    if (!text) { post({ t: 'end', id: j.id }); return }
+    await focus(t)
+    if (t.think) post({ t: 'thought', id: j.id, ms: t.ms, text: thought(t) })
+    t.c.keep = true // a resposta pode ser descartada; o pensamento, não
+    try { await utter(j, t.c, t.think ? LANGS[t.lang].close + '</think>\n' : '<think></think>') } finally { if (t.c) t.c.keep = false }
   }
 
   async function start(d) {
@@ -301,12 +451,20 @@ export function createBrain({ ort, Tokenizer, load, post }) {
 
   return function onmessage(d) {
     if (d.t === 'load') queue = start(d).catch(e => post({ t: 'fail', m: String(e.message || e) }))
-    if (d.t === 'cancel' && job) job.dead = true
+    if (d.t === 'cancel') for (const j of [job, vez?.job]) if (j) j.dead = true
     if (d.t === 'reply') {
       if (job) job.dead = true
       const j = job = { ...d, dead: false }
       queue = queue.then(() => j.dead ? 0 : reply(j)).catch(e => { if (!(e instanceof Cut)) post({ t: 'err', id: j.id, m: 'modelo: ' + (e.message || e) }) })
     }
+    if (d.t === 'hear') {
+      const t = enter(d), p = { ...d, dead: false }
+      for (const x of [t.hearing, ...t.inbox]) if (x && x.k >= p.k) x.dead = true
+      t.inbox = t.inbox.filter(x => !x.dead).concat(p)
+      attend(t)
+    }
+    if (d.t === 'answer') { const t = enter(d); if (t.job) t.job.dead = true; t.job = { ...d, dead: false }; attend(t) }
+    if (d.t === 'forget') leave()
     if (d.t === 'sounds') queue = queue.then(async () => {
       const out = []
       for (const w of LANGS[d.lang].aham) { const p = []; await speak(null, w, d.voice, d.lang, x => p.push(x)); out.push(p) }

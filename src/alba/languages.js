@@ -32,3 +32,27 @@ export const LANGS = {
     ' 항상 한국어로 짧게 생각하세요.','즉 상대방은',q=>`\n한국어로 핵심만 생각하고, 계산은 차근차근 하겠습니다. 상대방이 방금 "${q}"라고 말했습니다. `,
     '\n좋아, 이제 뭐라고 답할지 알겠어.\n',['네.','음.'],(h,d)=>`지금은 ${d} ${h}입니다.`,{cps:.17}),
 }
+
+// Pensar enquanto a pessoa ainda fala: open e note no lugar de lead e who, porque ela só anota; more, quando a pessoa continua;
+// done, quando a vez parece completa: cita a fala inteira, e depois vem o who
+const ahead = (open, note, more, done) => ({ open, note, more, done })
+export const AHEAD = {
+  pt: ahead(q => `\nVou pensar em português, só no que importa, fazendo as contas passo a passo. A pessoa ainda está falando. Até agora ela disse: "${q}" `,
+    'Por enquanto, anoto que', q => `\nE ela continuou: "${q}" `, q => `\nEla terminou de falar. Tudo o que ela disse: "${q}" `),
+  en: ahead(q => `\nI will think only about what matters, doing any math step by step. The person is still talking. So far they said: "${q}" `,
+    'For now, I note that', q => `\nAnd they went on: "${q}" `, q => `\nThey have finished talking. All they said: "${q}" `),
+  es: ahead(q => `\nVoy a pensar en español, solo en lo que importa, haciendo las cuentas paso a paso. La persona todavía está hablando. Hasta ahora ha dicho: "${q}" `,
+    'Por ahora, anoto que', q => `\nY siguió diciendo: "${q}" `, q => `\nYa terminó de hablar. Todo lo que dijo: "${q}" `),
+  fr: ahead(q => `\nJe vais réfléchir en français, seulement à l'essentiel, en faisant les calculs étape par étape. La personne parle encore. Jusqu'ici, elle a dit : « ${q} » `,
+    "Pour l'instant, je note que", q => `\nEt elle a continué : « ${q} » `, q => `\nElle a fini de parler. Tout ce qu'elle a dit : « ${q} » `),
+  de: ahead(q => `\nIch denke auf Deutsch, nur an das Wesentliche, und rechne Schritt für Schritt. Die Person spricht noch. Bisher hat sie gesagt: „${q}“ `,
+    'Vorerst merke ich mir, dass', q => `\nUnd sie sagte weiter: „${q}“ `, q => `\nSie hat zu Ende gesprochen. Alles, was sie gesagt hat: „${q}“ `),
+  it: ahead(q => `\nPenserò in italiano, solo a ciò che conta, facendo i conti passo dopo passo. La persona sta ancora parlando. Finora ha detto: "${q}" `,
+    'Per ora annoto che', q => `\nE ha continuato: "${q}" `, q => `\nHa finito di parlare. Tutto quello che ha detto: "${q}" `),
+  ja: ahead(q => `\n日本語で要点だけを考え、計算は一つずつ行います。相手はまだ話しています。ここまでに「${q}」と言いました。`,
+    '今のところメモすると、', q => `\n相手は続けて「${q}」と言いました。`, q => `\n相手は話し終えました。言ったことのすべては「${q}」です。`),
+  zh: ahead(q => `\n我用中文只考虑重点，计算要一步一步来。对方还在说话。到目前为止说了："${q}" `,
+    '先记下来：', q => `\n对方接着说："${q}" `, q => `\n对方说完了。全部内容是："${q}" `),
+  ko: ahead(q => `\n한국어로 핵심만 생각하고, 계산은 차근차근 하겠습니다. 상대방이 아직 말하고 있습니다. 지금까지 "${q}"라고 말했습니다. `,
+    '일단 적어 두면,', q => `\n상대방이 이어서 "${q}"라고 말했습니다. `, q => `\n상대방이 말을 마쳤습니다. 말한 내용 전체는 "${q}"입니다. `),
+}

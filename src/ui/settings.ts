@@ -8,7 +8,7 @@ const CACHES: readonly CacheBits[] = ['auto', 16, 32]
 
 export function readSettings(langs: Record<string, Language>): AlbaSettings {
   const settings: AlbaSettings = {
-    lang: 'pt', voice: 'female', weights: 4, cache: 'auto', think: 150, headphones: false, backchannel: false,
+    lang: 'pt', voice: 'female', weights: 4, cache: 'auto', think: 150, thinkAhead: true, headphones: false, backchannel: false,
   }
   try {
     const lang = localStorage.getItem(LANG)

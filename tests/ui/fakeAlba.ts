@@ -40,6 +40,8 @@ export interface Stage {
   runtimes: { settings: AlbaSettings; session: Record<string, unknown>; open: boolean; disposed: boolean }[]
   /** A pessoa diz isto em voz alta; se a Alba estiver falando, ela para */
   person(text: string): Promise<void>
+  /** O motor avisa que ela pensa (ou parou) enquanto a pessoa fala */
+  ponder(active: boolean): void
 }
 
 export function createFake(script: Script): { createAlba: CreateAlba; stage: Stage } {
@@ -47,7 +49,7 @@ export function createFake(script: Script): { createAlba: CreateAlba; stage: Sta
     throw new Error('Nenhuma conversa aberta')
   }
   let failures = script.fail ? 1 : 0
-  const stage: Stage = { runtimes: [], person: (text) => person(text) }
+  const stage: Stage = { runtimes: [], person: (text) => person(text), ponder: () => {} }
 
   const createAlba: CreateAlba = (initial) => {
     const me: Stage['runtimes'][number] = { settings: { ...initial }, session: {}, open: false, disposed: false }
@@ -55,6 +57,7 @@ export function createFake(script: Script): { createAlba: CreateAlba; stage: Sta
     const listeners = new Set<(event: AlbaEvent) => void>()
     const tell = (event: AlbaEvent) => listeners.forEach((listener) => listener(event))
     let loaded = false
+    stage.ponder = (active) => tell({ type: 'pondering', active })
 
     async function load(signal?: AbortSignal) {
       const files = { decoder_q4f16: 1.41e9, audio_encoder: 0.51e9, depth_decoder: 0.34e9, codec_decoder: 0.18e9 }

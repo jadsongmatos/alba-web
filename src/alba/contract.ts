@@ -17,6 +17,11 @@ export interface AlbaSettings {
   cache: CacheBits
   /** Quantos tokens a Alba pode pensar antes de falar; 0 = não pensa */
   think: 0 | 150 | 600
+  /**
+   * Pensar enquanto a pessoa fala: o que já foi ouvido e pensado não se perde quando ela continua depois de uma pausa.
+   * Só faz diferença com think > 0. Ausente = ligado
+   */
+  thinkAhead?: boolean
   /** De fones, interromper fica mais fácil */
   headphones: boolean
   /** Dizer "aham" baixinho enquanto a pessoa fala */
@@ -30,6 +35,8 @@ export type AlbaEvent =
   /** Sem microfone a conversa segue por escrito; a voz da Alba continua saindo */
   | { type: 'no-microphone'; text: string }
   | { type: 'thought'; text: string; ms: number }
+  /** Ela está pensando (ou parou de pensar) enquanto a vez ainda é da pessoa */
+  | { type: 'pondering'; active: boolean }
   /** Segundos entre a pessoa parar e a Alba começar; segundos para gerar 1 s de voz */
   | { type: 'timing'; lag: number; rtf: number }
 

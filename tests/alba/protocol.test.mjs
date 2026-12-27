@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createAlba, LANGS, variantInfo } from '../../src/alba'
 import { fakeBrowser } from './browser.mjs'
 
-const SETTINGS = { lang: 'pt', voice: 'female', weights: 4, cache: 'auto', think: 150, headphones: true, backchannel: false }
+const SETTINGS = { lang: 'pt', voice: 'female', weights: 4, cache: 'auto', think: 150, thinkAhead: false, headphones: true, backchannel: false }
 const said = m => m.parts.map(p => p.transcript ?? p.content).join('')
 const settle = () => new Promise(r => setTimeout(r, 5))
 let b, alba, events, client, log
@@ -42,6 +42,25 @@ function speak(heard = 'Que horas são?', lines = ['São três horas.']) {
   lines.forEach((text, i) => b.brain.say({ t: 'line', id, i, text }, { t: 'pcm', id, i, pcm: new Float32Array(24000) }, { t: 'spoke', id, i, rtf: .5 }))
   return id
 }
+
+test('o primeiro bloco de voz basta só quando a placa gera o resto antes de ele acabar', async () => {
+  await start()
+  const first = rtf => { // a placa acabou de se mostrar rápida ou lenta; na resposta seguinte, chega só o primeiro bloco
+    const before = speak()
+    b.brain.say({ t: 'spoke', id: before, i: 0, rtf }, { t: 'end', id: before })
+    b.played(24000)
+    b.frames(10, .9)
+    b.frames(14, 0)
+    b.turn(.9)
+    const { id } = b.brain.asked('reply').at(-1)
+    b.brain.say({ t: 'heard', id, text: 'E agora?' }, { t: 'line', id, i: 0, text: 'Agora são três e cinco.' }, { t: 'pcm', id, i: 0, pcm: new Float32Array(5280) })
+    return client.mode
+  }
+  expect(first(.4)).toBe('speaking')
+  await client.disconnect()
+  await start()
+  expect(first(.6)).toBe('thinking')
+})
 
 test('criar o motor não liga nada, e o token não faz o cliente renovar em laço', async () => {
   expect([b.workers.length, b.contexts.length, b.asked]).toEqual([0, 0, 0])

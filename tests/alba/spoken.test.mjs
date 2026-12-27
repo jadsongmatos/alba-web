@@ -13,5 +13,9 @@ test.each([
   ['R$ 1.000.000', 'um milhão de reais'], ['R$ 1.500.000', 'um milhão quinhentos mil reais'], ['R$ 2 milhões', 'dois milhões de reais'], ['R$ 2,5 milhões.', 'dois vírgula cinco milhões de reais.'],
   ['R$ 5 mil', 'cinco mil reais'], ['R$ 1 mil', 'mil reais'], ['R$ 3 bilhões de reais', 'três bilhões de reais'],
   ['1º lugar', 'primeiro lugar'], ['a 3ª vez', 'a terceira vez'], ['21º', 'vigésimo primeiro'], ['15º Congresso', 'décimo quinto Congresso'],
+  ['2 horas', 'duas horas'], ['21 horas e 2 minutos', 'vinte e uma horas e dois minutos'], ['às 2 da tarde', 'às duas da tarde'], ['14h30min', 'quatorze e trinta'], ['de 1 a 2 dias', 'de um a dois dias'],
+  ['200 pessoas', 'duzentas pessoas'], ['2.500 vagas', 'duas mil e quinhentas vagas'], ['2.200.000 casas', 'dois milhões duzentas mil casas'], ['1 opção em 2 idiomas', 'uma opção em dois idiomas'], ['2 problemas, 2 vezes', 'dois problemas, duas vezes'],
+  ['2 para 1', 'dois para um'], ['502 gramas', 'quinhentos e dois gramas'], ['1°C', 'um grau'], ['21°C', 'vinte e um graus'],
+  ['R$ 0,50', 'cinquenta centavos'], ['R$ 1,01', 'um real e um centavo'], ['12/03', 'doze de março'], ['dia 11/12', 'dia onze de dezembro'], ['nota 10/10', 'nota dez/dez'],
   ['12/03/2026', 'doze de março de dois mil e vinte e seis'], ['em 01/12/1999.', 'em primeiro de dezembro de mil novecentos e noventa e nove.'], ['3/4 e 24/7', 'três/quatro e vinte e quatro/sete'],
 ])('corrigido: %s', (written, said) => { expect(spoken(written)).toBe(said) })
