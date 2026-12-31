@@ -49,5 +49,20 @@ export async function openAudio(signal: AbortSignal, onOut: (m: unknown) => void
   }
 }
 export type Audio = Awaited<ReturnType<typeof openAudio>>
+
+/** Toca duas notas pelo mesmo caminho da voz. Separa "o aparelho está mudo" de "a voz não foi gerada" */
+export async function testSound() {
+  const ctx = new AudioContext({ sampleRate: 24000 })
+  try {
+    await Promise.all([ctx.audioWorklet.addModule(worklet), ctx.resume()])
+    const out = new AudioWorkletNode(ctx, 'voz'), n = 24000 * .7 | 0
+    out.connect(ctx.destination)
+    const pcm = Float32Array.from({ length: n }, (_, i) => .25 * Math.sin(2 * Math.PI * (i < n / 2 ? 523 : 784) * i / 24000) * Math.sin(Math.PI * (2 * i / n % 1)))
+    await new Promise<void>(done => {
+      out.port.onmessage = ({ data: d }) => { if (d.queued && d.played >= d.queued) done() }
+      out.port.postMessage({ t: 'pcm', pcm })
+    })
+  } finally { await ctx.close() }
+}
 export const flatWave = () => fresh(128)
 export const flatBands = () => fresh(0, SIZE / 2)

@@ -72,8 +72,9 @@ export default function Loops() {
         </p>
       </div>
       <p className="box">
-        <b>O que esta tela não faz:</b> ela converte partes avulsas do LFM3-Audio-2B, para mostrar o método. Não gera um modelo
-        completo, não muda a Alba e não mede a qualidade da fala: mede só a distância entre os pesos novos e os originais.
+        <b>O que esta tela não faz:</b> ela converte partes avulsas do LFM3-Audio-2B, para mostrar o método, e não muda a Alba. Também
+        não mede a qualidade da fala: mede só a distância entre os pesos novos e os originais. Para conversar com o modelo inteiro
+        convertido assim, escolha “1 bit + LoRA” nos <a href="#conversa">Ajustes da conversa</a>.
       </p>
 
       <form onSubmit={(event) => { event.preventDefault(); convert() }}>

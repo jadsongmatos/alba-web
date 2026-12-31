@@ -1,5 +1,7 @@
 // Partes representativas do decodificador do LFM3-Audio-2B: ao menos uma de cada tipo de projeção. Nos arquivos de 16 bits, cada
 // matriz é um trecho contínuo de float16, então dá para baixar só ela, com HTTP Range.
+import { fill } from '../alba/download.js'
+
 const FILE =
   'https://huggingface.co/LiquidAI/LFM3-Audio-2B-ONNX/resolve/ac6eed2a1d6b16c785bfc1edc06b623164a22477/onnx/decoder_fp16.onnx_data'
 
@@ -72,37 +74,35 @@ async function openStore() {
   }
 }
 
+/** Enche 'into' com um trecho do arquivo, a partir do byte 'start'. onBytes recebe o tamanho de cada pedaço que chega */
+export async function fetchRange(url: string, start: number, into: Uint8Array, signal: AbortSignal | undefined, onBytes: (more: number) => void) {
+  try {
+    // no-store: sem isto o navegador guardaria por conta própria uma cópia que ninguém vai ler de novo
+    const reply = await fetch(url, { headers: { Range: `bytes=${start}-${start + into.length - 1}` }, cache: 'no-store', signal })
+    if (reply.status !== 206 || !reply.body) {
+      await reply.body?.cancel()
+      throw new Notice(
+        reply.ok ? 'O Hugging Face não aceitou enviar só esta parte dos pesos. Tente de novo mais tarde.'
+        : reply.status === 429 ? 'O Hugging Face está recusando downloads por excesso de pedidos. Espere alguns minutos e tente de novo.'
+        : `O Hugging Face respondeu com o erro ${reply.status}. Tente de novo mais tarde.`,
+      )
+    }
+    await fill(into, reply.body, onBytes, url)
+  } catch (error) {
+    if (error instanceof Notice || signal?.aborted) throw error
+    throw new Notice('O download de uma parte dos pesos não chegou ao fim. Confira a internet e tente de novo.', { cause: error })
+  }
+}
+
 export async function download({ url, start, bytes16 }: Part, signal: AbortSignal, onBytes: (got: number) => void): Promise<Float32Array> {
-  const range = `bytes=${start}-${start + bytes16 - 1}`
-  const key = `${url}?${range}`
+  const key = `${url}?bytes=${start}-${start + bytes16 - 1}`
   const store = await openStore()
   const kept = await store?.match(key)
   if (kept) return fromFloat16(new Uint16Array(await kept.arrayBuffer()))
 
   const bytes = new Uint8Array(bytes16)
-  try {
-    const reply = await fetch(url, { headers: { Range: range }, signal })
-    if (reply.status !== 206 || !reply.body) {
-      await reply.body?.cancel()
-      throw new Notice(
-        reply.ok ? 'O Hugging Face não aceitou enviar só esta matriz. Tente de novo mais tarde.'
-        : reply.status === 429 ? 'O Hugging Face está recusando downloads por excesso de pedidos. Espere alguns minutos e tente de novo.'
-        : `O Hugging Face respondeu com o erro ${reply.status}. Tente de novo mais tarde.`,
-      )
-    }
-    const reader = reply.body.getReader()
-    let got = 0
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      bytes.set(value, got) // se vier mais do que foi pedido, isto falha
-      onBytes((got += value.length))
-    }
-    if (got !== bytes16) throw new Error(`vieram ${got} bytes de ${bytes16}`)
-  } catch (error) {
-    if (error instanceof Notice || signal.aborted) throw error
-    throw new Notice('Não consegui baixar a matriz inteira. Confira a internet e tente de novo.', { cause: error })
-  }
+  let got = 0
+  await fetchRange(url, start, bytes, signal, (more) => onBytes((got += more)))
   await store?.put(key, new Response(bytes)).catch(() => {}) // sem espaço no aparelho, segue sem guardar
   return fromFloat16(new Uint16Array(bytes.buffer))
 }

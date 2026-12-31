@@ -30,6 +30,24 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm run build
+      # Os modelos já convertidos ficam num Release (modelo.yml), e não no repositório. O que faltar, a página resolve: converte o principal no
+      # aparelho, e baixa os auxiliares de 32 bits. O site publicado pode ter até 1 GB
+      - name: Junta os modelos já convertidos que houver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # só a falta do Release é normal: com outro erro para aqui, em vez de publicar o site sem os modelos
+          tem=$(gh release view modelo-1bit --json assets --jq '.assets[].name' 2> "$RUNNER_TEMP/erro") || grep 'release not found' "$RUNNER_TEMP/erro"
+          junta() { # o arquivo do Release, a pasta do site
+            if grep -qx "$1" <<< "$tem"; then
+              gh release download modelo-1bit --pattern "$1" --output "$RUNNER_TEMP/$1" --clobber
+              mkdir -p "$2"
+              tar xf "$RUNNER_TEMP/$1" -C "$2"
+            fi
+          }
+          junta lfm3-audio-2b-1bit-m3.tar dist/1bit/m3
+          junta lfm3-audio-2b-auxiliares.tar dist/aux
+          du -sh dist
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

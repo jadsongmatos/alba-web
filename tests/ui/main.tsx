@@ -1,9 +1,10 @@
 // A página de verdade, com o motor de mentira. Pelo endereço: ?ritmo=40 &microfone=nao &falha=sim (ou o texto da falha) &longo=sim &limite=500000000
+// &pronto=3 (bases de 1 bit que o site publica) &pequenos=sim (e os auxiliares) &antigos=sim (o aparelho ainda guarda os de 32 bits)
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from '../../src/App'
 import '../../src/styles.css'
-import { createFake, LANGS, variantInfo } from './fakeAlba'
+import { converted, createFake, LANGS, side, variantInfo } from './fakeAlba'
 
 const arg = new URLSearchParams(location.search)
 const long =
@@ -19,6 +20,6 @@ Object.assign(window, { stage })
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App createAlba={createAlba} LANGS={LANGS} variantInfo={variantInfo} memoryLimit={Number(arg.get('limite')) || undefined} />
+    <App createAlba={createAlba} LANGS={LANGS} variantInfo={variantInfo} converted={converted} side={side} memoryLimit={Number(arg.get('limite')) || undefined} />
   </StrictMode>,
 )

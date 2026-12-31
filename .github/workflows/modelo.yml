@@ -1,0 +1,60 @@
+# Converte o LFM3-Audio-2B, com um laço por matriz, e guarda o resultado num Release deste repositório: o modelo principal em 1 bit + LoRA, e os
+# três auxiliares (ouvir, gerar os códigos da voz e montar o som) em 4 e 8 bits. São dois arquivos, e dá para refazer um sem o outro.
+# Roda só quando alguém pede: Actions > Modelo em 1 bit > Run workflow. No fim, publica o site de novo, já com o que foi feito.
+name: Modelo em 1 bit
+
+on:
+  workflow_dispatch:
+    inputs:
+      fazer:
+        description: 'O que converter'
+        type: choice
+        options: ['tudo', 'principal', 'auxiliares']
+        default: 'tudo'
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: 'modelo'
+
+jobs:
+  converte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITULO: 'LFM3-Audio-2B em menos bits'
+      NOTAS: >-
+        Versões modificadas do LFM3-Audio-2B, da Liquid AI, feitas por este repositório: o modelo principal em 1 bit + LoRA (1bit-m3) e os três
+        auxiliares em 4 e 8 bits (auxiliares). A Liquid AI não participou. A licença é a LFM Open License v1.0, que limita o uso comercial. Cada
+        arquivo traz a licença (LICENSE) e o que foi mudado, em português e inglês (AVISO.md).
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepara o Python
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --quiet numpy torch --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/py/bin/pip" install --quiet onnx
+      - name: Modelo principal, em 1 bit + LoRA
+        id: principal
+        if: inputs.fazer != 'auxiliares'
+        run: |
+          "$RUNNER_TEMP/py/bin/python" pesquisa/converte.py --bases 3 --saida m3
+          tar cf lfm3-audio-2b-1bit-m3.tar -C m3 .
+          gh release view modelo-1bit > /dev/null 2>&1 || gh release create modelo-1bit --latest=false --title "$TITULO" --notes "$NOTAS"
+          gh release upload modelo-1bit lfm3-audio-2b-1bit-m3.tar --clobber
+      - name: Modelos auxiliares, em 4 e 8 bits
+        id: auxiliares
+        if: ${{ !cancelled() && inputs.fazer != 'principal' }} # mesmo se o de cima falhou: um não depende do outro
+        run: |
+          "$RUNNER_TEMP/py/bin/python" pesquisa/auxiliares.py --saida aux
+          tar cf lfm3-audio-2b-auxiliares.tar -C aux .
+          gh release view modelo-1bit > /dev/null 2>&1 || gh release create modelo-1bit --latest=false --title "$TITULO" --notes "$NOTAS"
+          gh release upload modelo-1bit lfm3-audio-2b-auxiliares.tar --clobber
+      - name: Publica o site com o que foi feito
+        if: ${{ !cancelled() && (steps.principal.outcome == 'success' || steps.auxiliares.outcome == 'success') }}
+        run: |
+          gh release edit modelo-1bit --title "$TITULO" --notes "$NOTAS"
+          gh workflow run deploy.yml

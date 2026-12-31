@@ -20,6 +20,9 @@
 //     U, V   Float32Array  [K,r] e [r,N], por linhas
 //     erros  ‖W - aproximação‖ / ‖W‖ medido (não estimado) depois de cada passe;   ms  duração de cada passe
 //
+// loraAntes: true faz U·V sair da própria W, antes do 1º passe, e não do que os sinais erraram. São as mesmas contas noutra ordem, e o laço
+// para num erro menor: 0,123 em vez de 0,139 no k_proj da camada 2, com M = 3. O laço das medições, pesquisa/laco.py, também começa assim.
+//
 // Cabe nos limites PADRÃO do WebGPU: 6 buffers por shader, 128 invocações, até 13,3 KB de memória de grupo e 128 MB por buffer.
 // Não usa subgroups nem shader-f16. Na placa ficam 2 cópias da matriz em float32 (W e E) e pouca coisa mais.
 const S4 = 'vec4u(0u,1u,2u,3u)';
@@ -160,7 +163,7 @@ function cholesky(S, r) {
   return {T, menor};
 }
 
-export async function quantiza(device, W, K, N, {M = 1, G = 128, r = 64, passes = 20, queda = .001, rodadas = 1, C, Cinv, aoPassar} = {}) {
+export async function quantiza(device, W, K, N, {M = 1, G = 128, r = 64, passes = 20, queda = .001, rodadas = 1, loraAntes = false, C, Cinv, aoPassar} = {}) {
   const lim = device.limits.maxStorageBufferBindingSize, meus = [];
   if (W.length !== K * N) throw Error(`a matriz tem ${W.length} números, mas ${K} x ${N} pede ${K * N}`);
   if (![1, 2, 3, 4].includes(M) || ![32, 64, 128].includes(G) || K % G || N % 4) throw Error('use M de 1 a 4, G = 32, 64 ou 128, K múltiplo de G e N múltiplo de 4');
@@ -204,7 +207,8 @@ export async function quantiza(device, W, K, N, {M = 1, G = 128, r = 64, passes 
     if (await vigia()) throw Error('faltou memória na placa de vídeo');
     const invalido = await vigia(); if (invalido) throw Error(invalido.message);
 
-    const primeiro = await prepara(wgslBinariza({...forma, r: 0, inicio: true}), liga, lx, ly); // ainda não há U·V
+    loraAntes &&= r > 0;
+    const primeiro = await prepara(wgslBinariza({...forma, r: loraAntes ? r : 0, inicio: true}), loraAntes ? [...liga, bU, bV] : liga, lx, ly);
     const seguinte = r || M > 1 ? await prepara(wgslBinariza({...forma, r, inicio: M === 1}), r ? [...liga, bU, bV] : liga, lx, ly) : primeiro;
     const erro = await prepara(wgslErro(K, N, G, r), r ? [bE, bD, bU, bV] : [bE, bD], lx, ly);
     let passo3 = () => {};
@@ -229,10 +233,11 @@ export async function quantiza(device, W, K, N, {M = 1, G = 128, r = 64, passes 
 
     const erros = [], ms = [];
     if (!r && M === 1) passes = 1; // já é exato
+    if (loraAntes) { copia(bW, bE); await passo3(4); }
     for (let p = 0; p < passes; p++) {
       const t = performance.now();
       if (p) seguinte(); else primeiro();
-      await passo3(p ? rodadas : 4); // no 1º passe V ainda é um chute
+      await passo3(p || loraAntes ? rodadas : 4); // no 1º passe V ainda é um chute
       erro(); let s = 0; for (const d of await le(bD)) s += d;
       erros.push(Math.sqrt(s / w2)); ms.push(performance.now() - t);
       aoPassar?.(p + 1, passes, erros[p], ms[p]);

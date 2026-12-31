@@ -1,29 +1,36 @@
-import type { AlbaSettings, CacheBits, Language, WeightBits } from '../alba/contract'
+import type { AlbaSettings, Bases, CacheBits, Language, WeightBits } from '../alba/contract'
 
 // As mesmas chaves e o mesmo formato da página original: as duas versões dividem o que a pessoa escolheu
 const LANG = 'alba-lang'
 const BITS = 'alba-bits'
-const WEIGHTS: readonly WeightBits[] = [4, 8, 16]
+const THINK = 'alba-think' // só desta versão
+const WEIGHTS: readonly WeightBits[] = [1, 4, 8, 16]
 const CACHES: readonly CacheBits[] = ['auto', 16, 32]
+const BASES: readonly Bases[] = [1, 2, 3]
+const THINKS: readonly AlbaSettings['think'][] = ['auto', 0, 150, 600]
 
 export function readSettings(langs: Record<string, Language>): AlbaSettings {
   const settings: AlbaSettings = {
-    lang: 'pt', voice: 'female', weights: 4, cache: 'auto', think: 150, thinkAhead: true, headphones: false, backchannel: false,
+    lang: 'pt', voice: 'female', weights: 4, cache: 'auto', think: 'auto', thinkAhead: true, headphones: false, backchannel: false,
   }
   try {
     const lang = localStorage.getItem(LANG)
     if (lang && Object.hasOwn(langs, lang)) settings.lang = lang
-    const [weights, cache] = JSON.parse(localStorage.getItem(BITS) ?? '[]') as unknown[]
+    const think = localStorage.getItem(THINK)
+    settings.think = THINKS.find((most) => String(most) === think) ?? 'auto'
+    const [weights, cache, bases] = JSON.parse(localStorage.getItem(BITS) ?? '[]') as unknown[] // bases é só desta versão
     settings.weights = WEIGHTS.find((bits) => String(bits) === String(weights)) ?? 4
     settings.cache = CACHES.find((bits) => String(bits) === String(cache)) ?? 'auto'
+    settings.bases = BASES.find((count) => String(count) === String(bases))
   } catch {} // sem armazenamento, ou com lixo nele: fica o padrão
   return settings
 }
 
-export function saveSettings({ lang, weights, cache }: AlbaSettings) {
+export function saveSettings({ lang, weights, cache, bases, think }: AlbaSettings) {
   try {
     localStorage.setItem(LANG, lang)
-    localStorage.setItem(BITS, JSON.stringify([String(weights), String(cache)]))
+    localStorage.setItem(BITS, JSON.stringify([weights, cache, ...(bases ? [bases] : [])].map(String)))
+    localStorage.setItem(THINK, String(think))
   } catch {}
 }
 

@@ -56,6 +56,9 @@ function fakeCard([features, { room = 5e9, binding = 2 ** 31, fail = false }]) {
   Object.defineProperty(navigator, 'gpu', { configurable: true, value: { requestAdapter } })
 }
 
+/** A barra nunca volta */
+const forward = (steps) => expect(steps.map((step) => step.bar)).toEqual(steps.map((step) => step.bar).toSorted((a, b) => a - b))
+
 describe.skipIf(!chromium)('a tela', { timeout: 60_000 }, () => {
   let server, browser, context
   const noise = []
@@ -104,6 +107,17 @@ describe.skipIf(!chromium)('a tela', { timeout: 60_000 }, () => {
       async begin() {
         await button('Baixar o modelo e começar').click()
         await page.locator('.state').getByText(/Pode/).waitFor()
+      },
+      /** Anota cada passo do carregamento, com a barra: os textos passam depressa demais para esperar por um. Devolve quem os lê */
+      async record() {
+        await page.evaluate(() => {
+          window.seen = []
+          new MutationObserver(() => {
+            const text = document.querySelector('.step')?.textContent
+            if (text && window.seen.at(-1)?.text !== text) window.seen.push({ text, bar: document.querySelector('progress')?.value })
+          }).observe(document.body, { subtree: true, childList: true, characterData: true })
+        })
+        return () => page.evaluate(() => window.seen.splice(0))
       },
       async settings() {
         if (!(await page.locator('.settings').getAttribute('open').then((x) => x !== null))) await page.getByText('Ajustes').click()
@@ -204,7 +218,11 @@ describe.skipIf(!chromium)('a tela', { timeout: 60_000 }, () => {
     expect(await ahead.isChecked()).toBe(true)
     await ahead.uncheck()
     expect((await runtimes())[0].settings.thinkAhead).toBe(false)
-    await page.getByLabel(/Pensar antes/).selectOption('0')
+    const think = page.getByLabel(/Pensar antes/)
+    expect([await think.inputValue(), (await runtimes())[0].settings.think]).toEqual(['auto', 'auto'])
+    await see(/Cumprimentos e perguntas simples ela responde na hora/)
+    await think.selectOption('0')
+    expect(await page.getByText(/Cumprimentos e perguntas simples/).count()).toBe(0)
     expect(await ahead.isDisabled()).toBe(true) // sem pensar, não há o que adiantar
     await page.getByLabel(/Estou de fones/).check()
     await page.getByLabel(/Dizer “aham”/).check()
@@ -252,10 +270,139 @@ describe.skipIf(!chromium)('a tela', { timeout: 60_000 }, () => {
     await settings()
     expect(await lang.inputValue()).toBe('en')
     expect(await page.getByLabel('Bits dos pesos do modelo').inputValue()).toBe('8')
+    expect(await think.inputValue()).toBe('0') // o número que a pessoa escolheu continua lá
     // no formato da página original
     expect(await page.evaluate(() => [localStorage['alba-lang'], localStorage['alba-bits']])).toEqual(['en', '["8","auto"]'])
     await begin()
     expect(await runtimes()).toMatchObject([{ settings: { lang: 'en', weights: 8, cache: 'auto' } }])
+  })
+
+  test('1 bit convertido aqui: avisa antes, mostra a conversão, para, continua de onde estava e apaga', async () => {
+    const { page, button, state, see, begin, runtimes, settings, record } = await open('ritmo=90')
+    const bits = page.getByLabel('Bits dos pesos do modelo'), bases = page.getByLabel('Bases de 1 bit')
+    const erase = button('Apagar os pesos de 1 bit')
+    await settings()
+    expect([await bases.count(), await erase.count()]).toEqual([0, 0])
+    await bits.selectOption({ label: '1 bit + LoRA, com um laço por matriz' })
+    expect([await bases.inputValue(), await bases.locator('option').allTextContents()]).toEqual(['3', ['3 (recomendado)', '2: responde pior', '1: só para experimentar']])
+    await see('3 bases acertaram 77%, tanto quanto os 4 bits (78%). Com 2 bases foram 69%. Com 1 foram 10%, e o texto não fazia sentido.')
+    await see('A primeira vez baixa 2,9 GB de pesos de 16 bits, além de 1,5 GB do resto, e converte neste aparelho. Pode levar vários minutos')
+    await see('2,2 GB depois de converter; o cache usa 22 KB por token.')
+    await see('A primeira vez baixa cerca de 4,4 GB e converte os pesos neste aparelho, o que pode levar vários minutos. Depois, os arquivos vêm do cache.')
+    const saved = () => page.evaluate(() => localStorage['alba-bits'])
+    expect(await saved()).toBe('["1","auto"]')
+    await bases.selectOption('2')
+    await see('2,0 GB depois de converter')
+    expect(await saved()).toBe('["1","auto","2"]')
+
+    // a conversão, e a barra, que anda com ela
+    const seen = await record()
+    await button('Baixar o modelo e começar').click()
+    await see(/^Convertendo a matriz 1 de 3/)
+    expect([await bases.isDisabled(), await erase.count()]).toEqual([true, 0])
+    await see(/^Convertendo a matriz 2 de 3/)
+    await button('Cancelar').click()
+    await state('Parada')
+    const steps = await seen()
+    expect(steps.map((step) => step.text)).toEqual(expect.arrayContaining([
+      'Convertendo a matriz 1 de 3 (MLP gate_proj, camada 0): baixando, 8 MB de 31 MB',
+      'Convertendo a matriz 1 de 3 (MLP gate_proj, camada 0): passe 2, erro 20,0%',
+      'Convertendo a matriz 2 de 3 (Atenção q_proj, camada 2): baixando, 8 MB de 31 MB',
+    ]))
+    forward(steps)
+    await see('Já há 1 de 3 matrizes neste aparelho. Ao começar, baixa e converte só as que faltam. Pode levar vários minutos')
+    await see('Os pesos de 1 bit ocupam 5 MB deste aparelho.')
+    await begin()
+    const rest = await seen()
+    expect(rest.find((step) => step.text.startsWith('Convertendo')).text).toMatch(/^Convertendo a matriz 2 de 3/)
+    expect(rest.map((step) => step.text)).toContainEqual(expect.stringMatching(/^Lendo decoder_q4f16: 0,\d\d de 2,44 GB$/)) // sem porcentagem: a barra conta também a conversão
+    forward(rest.filter((step) => /^(Convertendo|Lendo d)/.test(step.text)))
+    await see('Modelo pronto. Pesos em 1 bit + LoRA, com 2 bases, cache KV em 16 bits.')
+    expect((await runtimes()).map(({ disposed, settings: { weights, bases } }) => [disposed, weights, bases])).toEqual([[true, 1, 2], [false, 1, 2]])
+    await see('As 3 matrizes já estão neste aparelho: não é preciso baixar nem converter de novo.')
+
+    // trocar as bases descarta o modelo, e o que já foi convertido fica
+    await bases.selectOption('3')
+    await state('Parada')
+    await see('A conversa foi encerrada, e o modelo anterior, descartado.')
+    expect(await page.getByText('Já há').count()).toBe(0)
+    await bases.selectOption('2')
+    await see('Os pesos de 1 bit já estão neste aparelho.')
+    await bits.selectOption('4')
+    expect(await bases.count()).toBe(0)
+    await see('Os pesos de 1 bit ocupam 16 MB deste aparelho.') // e dá para apagar sem voltar a eles
+    await erase.dblclick() // um toque duplo não apaga
+    await see('Para usar 1 bit de novo, será preciso baixar tudo outra vez.')
+    await button('Manter').click()
+    await erase.click()
+    await button('Apagar mesmo assim').click()
+    await see('Os pesos de 1 bit foram apagados.')
+    await bits.selectOption('1')
+    expect(await bases.inputValue()).toBe('2')
+    expect(await page.getByText('já estão neste aparelho').count()).toBe(0)
+    await begin()
+  })
+
+  test('1 bit já convertido pelo site: diz a verdade para cada número de bases, e só baixa', async () => {
+    const { page, button, see, begin, settings, state, record } = await open('pronto=3&ritmo=90')
+    await settings()
+    await page.getByLabel('Bits dos pesos do modelo').selectOption('1')
+    await see('A primeira vez baixa 747 MB já convertidos, além de 1,5 GB do resto. Nas próximas, vem tudo do aparelho.')
+    await see('A primeira vez baixa cerca de 2,2 GB, com os pesos já convertidos. Depois, os arquivos vêm do cache.')
+    await see('2,2 GB para baixar; o cache usa 22 KB por token.')
+    expect(await page.getByText('vários minutos').count()).toBe(0)
+    await page.getByLabel('Bases de 1 bit').selectOption('2')
+    await see('A primeira vez baixa 2,9 GB de pesos de 16 bits, além de 1,5 GB do resto, e converte neste aparelho. Pode levar vários minutos')
+    await page.getByLabel('Bases de 1 bit').selectOption('3')
+    await see('A primeira vez baixa 747 MB já convertidos')
+    const seen = await record()
+    await button('Baixar o modelo e começar').click()
+    await see(/^Baixando matrizes já convertidas \([12] de 3\)/)
+    await button('Cancelar').click()
+    await state('Parada')
+    await see(/Já há [12] de 3 matrizes neste aparelho\. Ao começar, baixa só as que faltam, já convertidas\./)
+    await begin()
+    await see('Modelo pronto. Pesos em 1 bit + LoRA, com 3 bases, cache KV em 16 bits.')
+    const steps = (await seen()).map((step) => step.text)
+    expect(steps).toContain('Baixando matrizes já convertidas (1 de 3): 0,02 de 2,44 GB (0%)')
+    expect(steps.filter((text) => text.startsWith('Convertendo'))).toEqual([])
+  })
+
+  test('modelos auxiliares menores no site: o tamanho de verdade nas três telas, antes de começar, e o espaço dos antigos', async () => {
+    const { page, button, see, begin, settings, view, check, record } = await open('pequenos=sim&antigos=sim')
+    const bits = page.getByLabel('Bits dos pesos do modelo'), old = 'Os modelos de ouvir e de falar em 32 bits'
+    await see('A primeira vez baixa cerca de 1,6 GB. Depois, os arquivos vêm do cache.')
+    await settings()
+    await see('Com qualquer escolha, os modelos de ouvir e de falar vêm em 4 e 8 bits: 148 MB.')
+    await see('1,6 GB para baixar; o cache usa 22 KB por token.')
+    for (const [value, text] of [['8', '2,2 GB para baixar'], ['16', '3,8 GB para baixar'], ['1', 'além de 0,6 GB do resto']]) {
+      await bits.selectOption(value)
+      await see(text)
+    }
+    await bits.selectOption('4')
+    await view('Diagnóstico')
+    expect(await check('shader-f16')).toContain('versão de 1,6 GB')
+    expect(await check('Espaço para guardar')).toContain('o modelo pede 1,6 GB')
+    await view('Conversa')
+
+    await see(`${old} ocupam 1,0 GB deste aparelho. O site já tem versões menores, e a página usa essas.`)
+    await button('Apagar os modelos de 32 bits').click()
+    await see('Eles só serão baixados de novo se as menores faltarem.')
+    await button('Manter').click()
+    await button('Apagar os modelos de 32 bits').click()
+    await button('Apagar mesmo assim').click()
+    await see(`${old} foram apagados.`)
+    expect(await button('Apagar os modelos de 32 bits').count()).toBe(0)
+    const seen = await record()
+    await begin()
+    expect((await seen()).map((step) => step.text)).toContainEqual(expect.stringMatching(/^Lendo codec_decoder: 1,5\d de 1,56 GB/))
+  })
+
+  test('sem auxiliares menores no site, os de 32 bits estão em uso: nada a apagar', async () => {
+    const { page, button, see, settings } = await open('antigos=sim')
+    await settings()
+    await see('2,4 GB para baixar; o cache usa 22 KB por token.')
+    expect([await button('Apagar os modelos de 32 bits').count(), await page.getByText('Com qualquer escolha').count()]).toEqual([0, 0])
   })
 
   test('sem microfone, segue por escrito', async () => {
@@ -330,6 +477,7 @@ describe.skipIf(!chromium)('a tela', { timeout: 60_000 }, () => {
     const { page, see, view } = await open()
     await view('Laços')
     await see('1 bit + LoRA, em laço')
+    await see('Para conversar com o modelo inteiro convertido assim, escolha “1 bit + LoRA” nos Ajustes da conversa.')
     await page.getByLabel('Tamanho do LoRA (r)').selectOption('16')
     await view('Conversa')
     await page.locator('.state').waitFor()
@@ -381,6 +529,10 @@ describe.skipIf(!chromium)('a tela', { timeout: 60_000 }, () => {
       await answer('No limite.')
       await see('Nos ajustes está a versão de 8 bits, de 3,1 GB: não cabe.')
       expect(await card()).toEqual({ used: 0, peak: 2.5e9, open: 0 })
+      await context.close()
+      const one = await open('', { storage: { 'alba-mem': '{"mb":3584,"done":true}', 'alba-bits': '["1","auto","2"]' } })
+      await one.view('Diagnóstico')
+      expect(await one.check('Memória de vídeo')).toContain('Nos ajustes está a versão de 1 bit + LoRA, de 2,0 GB: também cabe.')
     })
 
     test('a aba morre no meio, a pessoa sai no meio, a placa falha', async () => {
@@ -495,6 +647,24 @@ describe.skipIf(!chromium)('a tela', { timeout: 60_000 }, () => {
           await page.screenshot({ path: `${process.env.FOTOS}/${name}-${colorScheme}-${step}.png`, fullPage: true })
           await context.close()
         }
+        const one = await open('ritmo=90', { viewport, colorScheme, deviceScaleFactor: 2, storage: { 'alba-bits': '["1","auto"]' } })
+        const whole = (step) => one.page.screenshot({ path: `${process.env.FOTOS}/${name}-${colorScheme}-${step}.png`, fullPage: true })
+        await one.settings()
+        await whole('8-um-bit')
+        await one.button('Baixar o modelo e começar').click()
+        await one.see(/^Convertendo a matriz 2 de 3.*passe/)
+        await whole('9-convertendo')
+        await one.button('Cancelar').click()
+        await one.button('Apagar os pesos de 1 bit').click()
+        await whole('10-continua-e-apaga')
+        await context.close()
+        const made = await open('ritmo=90&pronto=3', { viewport, colorScheme, deviceScaleFactor: 2, storage: { 'alba-bits': '["1","auto"]' } })
+        await made.settings()
+        await made.see(/747 MB já convertidos/)
+        await made.button('Baixar o modelo e começar').click()
+        await made.see(/^Baixando matrizes já convertidas/)
+        await made.page.screenshot({ path: `${process.env.FOTOS}/${name}-${colorScheme}-11-pronto.png`, fullPage: true })
+        await context.close()
       }
   }, 240_000)
 })

@@ -1,4 +1,6 @@
-// Texto: o que se limpa, onde se corta e como se lê em voz alta
+// Texto: o que se limpa, onde se corta, o que pede pensamento e como se lê em voz alta
+import { ASKS, LANGS } from './languages.js'
+
 export const clean = t =>
   t.replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu, '').replace(/[*_#`]+/g, '').replace(/\s+/g, ' ').trim()
 
@@ -6,6 +8,62 @@ export function piece(t) { // primeira frase completa de t, ou um trecho até a 
   const m = /^[\s\S]*?(?:[.!?…]+["”)»]?(?=\s)|[。！？]+[」』”]?)/.exec(t) || (t.length > 120 && /^[\s\S]{60,}?[,;:](?=\s)/.exec(t)) ||
     (t.length > 50 && /^[\s\S]{25,}?[、，]/.exec(t))
   return m ? m[0].length : 0
+}
+
+// O começo da resposta não espera a frase acabar: sai na primeira pausa natural, desde que dê para falar sem soar picado. Ponto de
+// abreviatura ou de item ("Dr.", "1.") não acaba frase; vírgula de enumeração ou entre números e pausa dentro de parênteses não contam
+const FEW = 1.2 // segundos de voz
+const PAUSE = /[,;:](?=\s+\S)|(?<=\s)[-–—](?=\s+\S)|(?<=\p{L})—(?=\p{L})|[、，；：](?=\S)/gu
+const FALSE_END = /(?:^|[\s(.])(?:\p{L}|dra?|sr(?:a|ta)?|profa?|mrs?|ms|st|hr|fr|mme|sig|dott|av|ex)\.$|^\s*\d+\.$/iu
+const NEXT = /^\s+[^\s,;:.!?]+(?:[,;:.!?]|\s+\S)/ // depois da vírgula, uma palavra inteira e o começo do que vem
+// enumeração: uma palavra, e logo outra vírgula, um "e", um "ou" ou o fim
+const LINKS = { pt: 'e|ou', en: 'and|or', es: '[yeou]', fr: 'et|ou', de: 'und|oder', it: 'ed?|od?', ja: 'と', zh: '和|或', ko: '그리고|또는' }
+const ITEM = Object.fromEntries(Object.entries(LINKS).map(([k, w]) => [k, new RegExp(`^\\s+[^\\s,;:.!?]+(?:[,.!?]|\\s+(?:${w})(?!\\p{L}))`, 'iu')]))
+export function opening(t, lang) {
+  let end = piece(t)
+  // em alemão, número com ponto é ordinal: "am 26. Dezember"
+  while (end && (FALSE_END.test(t.slice(0, end)) || (lang === 'de' && /\d\.$/.test(t.slice(0, end))))) { const more = piece(t.slice(end)); end = more && end + more }
+  for (const m of t.matchAll(PAUSE)) {
+    const k = m.index + m[0].length, before = t.slice(0, k), after = t.slice(k)
+    if (end && k >= end) break
+    if (before.trim().length * LANGS[lang].cps < FEW || /[([「『][^)\]」』]*$/.test(before) || (/\d\s*\D$/.test(before) && /^\s*\d/.test(after))) continue
+    if (m[0] === ',' && (!NEXT.test(after) || ITEM[lang].test(after))) continue
+    return k
+  }
+  return end
+}
+
+// Esta pergunta pede que se pense antes? Contas, datas, comparações, condições, porquês, conselhos e vezes compridas, sim; conversa e
+// fatos simples, não. Só olha as palavras: não custa nada, e serve para uma vez que ainda está no meio
+const LONG = 9 // segundos de fala
+const AND = /^(?:\s+(?:e|y|and|et|und)\s+|[\s-]+)$/iu // "vinte e cinco" é um número só
+export function deep(text, lang) {
+  const { ask, sum, num, chat } = ASKS[lang], t = text.normalize('NFKC').replace(chat, ' '), has = r => t.search(r) >= 0
+  let n = 0, end = -1
+  for (const m of [...t.matchAll(/\d+(?:[.,:h]\d+)*/g), ...t.matchAll(num)].sort((a, b) => a.index - b.index)) {
+    if (end < 0 || !AND.test(t.slice(end, m.index))) n++
+    end = m.index + m[0].length
+  }
+  return text.length * LANGS[lang].cps > LONG || has(ask) || n > 1 || (n > 0 && has(sum))
+}
+
+/**
+ * Como começa a resposta que não foi pensada: com um pensamento já escrito. Com <think></think>, a forma oficial, o modelo de 4 bits
+ * pensava em voz alta em 15 de 68 respostas; assim, em nenhuma
+ */
+export const ready = (text, lang) => `<think>${LANGS[lang].lead(text)}${LANGS[lang].close}</think>\n`
+
+// Quando a pessoa conta alguma coisa sem perguntar nada, o modelo às vezes só repete o que ela disse. copies(o que ela disse) devolve uma
+// função que olha a resposta até aqui: 2, repetiu uma frase inteira; 1, até aqui é igual; 0, é outra coisa. "Bom dia!" pode voltar igual
+const GREETING = .9 // segundos de voz
+const bare = t => t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+export function copies(text, lang) {
+  const all = [text, ...text.split(/(?<=[.!?…])\s+|(?<=[。！？])/)].map(bare).filter(s => s.length * LANGS[lang].cps > GREETING)
+  return (t, over) => {
+    const b = bare(t)
+    if (all.includes(b) && (over || /[.!?…。！？]\s*$/.test(t))) return 2
+    return !over && all.some(s => s.startsWith(b)) ? 1 : 0
+  }
 }
 
 export function circling(t) { // a última frase, ou uma citação nela, já apareceu: está só ensaiando a resposta

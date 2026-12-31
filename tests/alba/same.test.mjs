@@ -11,6 +11,10 @@ import { variant, VARIANTS } from '../../src/alba/variants.js'
 import { COMMIT, openOriginal } from './original.mjs'
 import { duel, random } from './world.mjs'
 
+// A única diferença de propósito no que ela fala: o começo da resposta já não espera a primeira frase inteira. Esse corte é medido em
+// think.test.mjs; aqui ele é trocado pelo de sempre, para comparar todo o resto do cérebro, pedido a pedido, com o da página original
+vi.mock('../../src/alba/text.js', async original => { const text = await original(); return { ...text, opening: t => text.piece(t), ready: () => '<think></think>' } })
+
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 const bytes = x => new Uint8Array(x.buffer, x.byteOffset, x.byteLength)
 const hash = (...parts) => { // FNV-1a de números, textos e vetores
@@ -113,7 +117,7 @@ else describe('igual à página original', () => {
   // O próximo token e todos os números saem de um hash de tudo o que o modelo já leu: qualquer diferença nas entradas muda a
   // conversa inteira dali em diante
   function fakeOrt(calls, digitsToo) {
-    let alive = 0, armed = false, script = null // script: resposta ditada, letra a letra
+    let alive = 0, armed = false, script = null, light = false // script: resposta ditada, letra a letra; light: o grafo com a cabeça opcional
     const type = t => t.type === 'memória'
     class Tensor {
       constructor(type, data, dims) { Object.assign(this, { type, data, dims }) }
@@ -125,6 +129,8 @@ else describe('igual à página original', () => {
       decoder(f, names) {
         const past = Object.entries(f).filter(([n]) => n.startsWith('past'))
         if (past.some(([, t]) => t.gone)) throw Error('memória usada depois de descartada')
+        // só o grafo desta página tem esta entrada: 1 quando se vai escolher uma palavra, e senão 0
+        if (f.head_positions?.data.join() !== (light ? names.includes('logits') ? '1' : '0' : undefined)) throw Error('cabeça pedida errado')
         const h = hash(...past.flatMap(([n, t]) => [n, t.type, t.dims, t.data]), f.input_ids.data, f.input_ids.dims, f.position_ids.data, f.attention_mask.data, f.audio_features.data, f.audio_features.dims,
           f.audio_out_codes.data, f.audio_out_codes.dims, f.logits_to_keep.data)
         const r = random(h), d = r(), out = {}, read = String.fromCodePoint(...Array.from(f.input_ids.data, Number))
@@ -154,7 +160,8 @@ else describe('igual à página original', () => {
         async create({ url }, o) {
           calls.push([url, structuredClone(o)])
           const run = Object.entries(runs).find(([k]) => url.includes(`/${k}`))[1]
-          return { inputNames: ['input_ids', ...io('past_', 'past_key_values')], outputNames: ['logits', 'hidden_states', ...io('present_', 'present')], run: async (f, names) => run(f, names) }
+          if (run === runs.decoder) light = url.includes('/4bit/')
+          return { inputNames: ['input_ids', ...light && run === runs.decoder ? ['head_positions'] : [], ...io('past_', 'past_key_values')], outputNames: ['logits', 'hidden_states', ...io('present_', 'present')], run: async (f, names) => run(f, names) }
         },
       },
     }
@@ -164,7 +171,8 @@ else describe('igual à página original', () => {
     decode = ids => String.fromCodePoint(...ids)
   }
 
-  test.each([['pt', '4', 'auto'], ['en', '8', '32'], ['ja', '16', 'auto']])('cérebro em %s: os mesmos pedidos ao modelo e as mesmas mensagens', { timeout: 60_000 }, async (lang, wbits, kbits) => {
+  const PUBLISHED = 'https://pesos/onnx/decoder_q4.onnx', OURS = 'https://site/alba-web/4bit/decoder-32.onnx'
+  test.each([['pt', '4', 'auto'], ['en', '8', '32'], ['ja', '16', 'auto'], ['pt', '4', '32', 'https://site/alba-web/#conversa']])('cérebro em %s, %s/%s: os mesmos pedidos ao modelo e as mesmas mensagens', { timeout: 60_000 }, async (lang, wbits, kbits, page) => {
     const play = async (create, theirs) => {
       let now = 0
       vi.spyOn(performance, 'now').mockImplementation(() => now += 7)
@@ -181,11 +189,12 @@ else describe('igual à página original', () => {
         rest.at(-1)(size)
         return url.endsWith('.json') ? new TextEncoder().encode('{}') : { url }
       }
-      const brain = create({ ort, Tokenizer, load, post }), send = theirs ? brain.onmessage : brain
+      const own = async (path, page) => { const url = new URL(path, page).href; calls.push([url, 0]); return { url } }
+      const brain = create({ ort, Tokenizer, load, own, post }), send = theirs ? brain.onmessage : brain
       const until = f => new Promise(ok => waiting.push(m => f(m) && (ok(), true)))
       const ask = d => { const end = until(m => m.id === d.id && (m.t === 'end' || m.t === 'err')); send({ t: 'reply', system: 'Você é a Alba.', lang, voice: 'female', think: 0, history: [], ...d }); return end }
       const loaded = until(m => m.t === 'ready' || m.t === 'fail')
-      send({ t: 'load', lang, voice: 'female', wbits, kbits, base: 'https://pesos/' })
+      send({ t: 'load', lang, voice: 'female', wbits, kbits, base: 'https://pesos/', page })
       await loaded
       const history = []
       for (let id = 1; id <= 4; id++) {
@@ -209,6 +218,16 @@ else describe('igual à página original', () => {
     expect(a.posts.filter(p => p.includes('"pcm"')).length).toBeGreaterThan(10)
     expect(a.calls.length).toBeGreaterThan(300)
     delete b.env.wasm.wasmPaths // no porte, quem diz onde está o wasm é o worker
+    // uma diferença de propósito: há um aviso quando a voz sai vazia, como a daqui
+    a.posts = a.posts.filter(p => !p.includes('não gerou a voz'))
+    // outra: a daqui, para só encher a memória, não pede mais nada ao modelo; a original pedia, e jogava fora
+    if (page) { // e o grafo desta página: outro endereço, os mesmos pesos, e um passo a mais ao aquecer, porque a voz já não passa pela cabeça
+      const warm = a.calls.findIndex(c => c[2] === String.fromCodePoint(124894))
+      expect(a.calls.splice(warm, 1)[0][1]).toMatch(/^logits,/)
+      expect(a.calls.filter(c => c[0] === OURS).map(c => c[0] = PUBLISHED)).toHaveLength(2)
+    }
+    const less = b.calls.filter((c, i) => { const [, all, read] = c, bare = String(all).replace(/^(logits|hidden_states),/, ''); return read && bare !== all && a.calls[i][1] === bare && (c[1] = bare) })
+    expect(less.length).toBeGreaterThan(5)
     expect(a).toEqual(b)
     expect(a.posts.map(p => JSON.parse(p)).filter(m => m.id === 7 && m.t === 'line').map(m => m.text)).toEqual(['Oi.', 'Tchau.'])
     expect(a.left).toBe(4 * 72) // só as quatro cópias guardadas continuam na memória

@@ -1,13 +1,16 @@
 // Cérebro: os quatro grafos do LFM3-Audio, na GPU. Um modelo, três papéis: fala -> texto, texto -> texto e texto -> fala.
 // Separado do worker, e com a biblioteca vinda de fora, para ser testado com sessões falsas ou no Node
 import { FFT, hann, logMel, melBank } from './dsp.js'
+import { openSide, published, sized } from './side.js'
 import { AHEAD, LANGS } from './languages.js'
-import { circling, clean, piece, spoken } from './text.js'
-import { SIDE, variant } from './variants.js'
+import { circling, clean, copies, deep, opening, piece, ready, spoken } from './text.js'
+import { OWN, SIDE, variant } from './variants.js'
 
 const ID = { bos: 124894, end: 124900, think: 124901, thinkEnd: 124902, audio: 125031, frame: 125032, audioStart: 125012, textEnd: 125014, mixed: 125015 }
 const ENDS = [ID.end, ID.textEnd, ID.thinkEnd]
 const EOS = 2016, Q = 12, V = 2017, CTX = 20 // CTX: quadros de contexto com que o codec em blocos dá o mesmo som que inteiro
+const AUTO = 150 // think: 'auto' pensa isto quando a pergunta pede, e nada quando não pede
+const KEEPS = .7 // com a voz mais lenta que isto, a frase não se parte: o resto dela não ficaria pronto a tempo
 const EARLY = .5 // de tudo o que ela pode pensar, quanto se gasta com a vez ainda aberta; o resto fica para o que vier no fim
 // frase que já trata da resposta, da pergunta ou cita uma fala: ali a anotação deixou de ser anotação
 const REHEARSAL = /["“”„«»「」]|resp[ou]|pergunt|pregunt|answer|repl[yi]|question|répon|antwort|frage|rispo|domand|答|質問|问题|답|질문/i
@@ -15,12 +18,15 @@ const ENDED = /([.!?。！？]["”」)]*|\n)$/
 class Cut extends Error {}
 const block = (role, text) => `<|im_start|>${role}\n${text}<|im_end|>\n`
 const letters = t => /[\p{L}\p{N}]/u.test(t)
+const decide = ({ think, lang }, text) => think !== 'auto' ? think : deep(text, lang) ? AUTO : 0
 const starts = (a, b) => a.length <= b.length && a.every((x, i) => x === b[i])
 const F1280 = new FFT(1280), H1280 = hann(1280)
 
-export function createBrain({ ort, Tokenizer, load, post }) {
+export function createBrain({ ort, Tokenizer, load, own, openDecoder, post }) {
   const S = {}, bank128 = melBank(128)
   let tok, half, job = null, queue = Promise.resolve()
+  let pace = .5 // segundos para fazer 1 s de voz, medidos na última resposta
+  let mute = '', loaded = false // mute: o aviso de que a voz saiu vazia, dado uma vez, e só depois de carregado
   const ch = new MessageChannel(), wait = []
   ch.port1.onmessage = () => wait.shift()()
   const tick = () => new Promise(r => { wait.push(r); ch.port2.postMessage(0) }) // deixa entrar o "cancele"
@@ -38,6 +44,10 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     return { t, n: 0, keep: false }
   }
   const drop = c => { if (c) for (const x of Object.values(c.t)) x.dispose() }
+  // a cabeça lê a tabela inteira, 287 MB ou mais, para dar uma nota a cada palavra. Os grafos desta página só fazem essa conta se for
+  // para escolher uma; os publicados a fazem em todo passo
+  const skips = () => S.dec.inputNames.includes('head_positions')
+  /** want: o que se quer da última posição; com null, só a memória avança */
   async function step(ids, c, { feat, codes, want = 'logits' } = {}) {
     const k = ids.length
     const f = {
@@ -47,17 +57,18 @@ export function createBrain({ ort, Tokenizer, load, post }) {
       audio_features: feat || T('float32', new Float32Array(0), [0, 2048]),
       audio_out_codes: T('int64', codes ? big(codes) : new BigInt64Array(0), [codes ? codes.length / Q : 0, Q]),
       logits_to_keep: T('int64', big([1]), [1]),
+      ...(skips() && { head_positions: T('int64', big([want === 'logits' ? 1 : 0]), [1]) }),
       ...c.t,
     }
     const names = S.dec.outputNames.filter(n => n.startsWith('present') || n === want), r = await S.dec.run(f, names), t = {}
     for (const n of S.dec.inputNames) if (n.startsWith('past')) t[n] = r[n.replace('past_conv', 'present_conv').replace('past_key_values', 'present')]
     if (!c.keep) drop(c)
-    return { v: r[want].data, c: { t, n: c.n + k, keep: false } }
+    return { v: r[want]?.data, c: { t, n: c.n + k, keep: false } }
   }
   async function prefill(ids, c, o = {}) {
     let r
     const size = o.feat ? ids.length : 1024
-    for (let i = 0; i < ids.length; i += size) { r = await step(ids.slice(i, i + size), c, o); c = r.c }
+    for (let i = 0; i < ids.length; i += size) { r = await step(ids.slice(i, i + size), c, i + size < ids.length ? { ...o, want: null } : o); c = r.c }
     return r
   }
 
@@ -65,11 +76,11 @@ export function createBrain({ ort, Tokenizer, load, post }) {
   // a memória não volta para o meio: guardam-se cópias em pontos fixos e só se avança a partir delas.
   // quatro: ouvir, falar, conversa até a vez anterior e até esta. Com menos, a conversa inteira é relida a cada resposta
   let snaps = []
-  async function upTo(ids, o) { // memória exatamente em ids
+  async function upTo(ids) { // memória exatamente em ids
     let best = null
     for (const s of snaps) if (starts(s.ids, ids) && (!best || s.ids.length > best.ids.length)) best = s
     if (best && best.ids.length === ids.length) { snaps = snaps.filter(s => s !== best).concat(best); return best.c }
-    const r = await prefill(ids.slice(best ? best.ids.length : 0), best ? best.c : blank(), o)
+    const r = await prefill(ids.slice(best ? best.ids.length : 0), best ? best.c : blank(), { want: null })
     r.c.keep = true
     snaps.push({ ids, c: r.c })
     while (snaps.length > 4) drop(snaps.shift().c)
@@ -79,18 +90,18 @@ export function createBrain({ ort, Tokenizer, load, post }) {
   // o modelo pensa em inglês se puder escolher; começado no idioma da conversa, ele continua nele. Citar a última fala evita
   // que ele responda de novo à pergunta anterior. Para sozinho, quando começa a repetir, ou no fim da frase depois do limite:
   // cortado no meio de uma frase, o modelo continuaria o pensamento na resposta, e ele seria falado
-  async function ponder(j, c, q) {
+  async function ponder(j, c, q, most) {
     const l = LANGS[j.lang], ids = []
     let r = await prefill([ID.think, ...enc(l.lead(q) + l.who)], c), ok = false
     try {
-      while (ids.length < j.think + 60) {
+      while (ids.length < most + 60) {
         await alive(j)
         const b = best(r.v, [ID.think])
         if (ENDS.includes(b)) break
         ids.push(b)
         r = await step([b], r.c)
         const t = dec(ids)
-        if (ENDED.test(t) && (ids.length >= j.think || circling(t))) break
+        if (ENDED.test(t) && (ids.length >= most || circling(t))) break
       }
       ok = true
     } finally { if (!ok) drop(r.c) }
@@ -103,21 +114,33 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     return b
   }
 
-  async function write(j, first, c, max, onText, must) { // texto guloso; onText(texto até aqui) é esperado; must: não aceita resposta vazia
-    const ids = []
-    let r = await prefill(first, c.c, c.o), empty = must
+  // texto guloso. onText(texto até aqui, acabou) é esperado. Se devolve true, o que foi escrito não vale: recomeça, com outra primeira palavra;
+  // false: ainda pode pedir isso. must: não aceita resposta vazia
+  async function write(j, first, c, max, onText, must) {
+    const ids = [], start = await prefill(first, c.c, c.o)
+    let r = start, empty = must
+    start.c.keep = true // o ponto de recomeço, guardado só enquanto puder servir
     try {
       for (;;) {
         await alive(j)
-        const b = best(r.v, empty ? [ID.think, ...ENDS] : [ID.think])
-        if (ENDS.includes(b) || ids.length >= max) break
-        ids.push(b)
+        const b = best(r.v, empty ? [ID.think, ...ENDS] : [ID.think]), over = ENDS.includes(b) || ids.length >= max
+        if (!over) ids.push(b)
         const t = dec(ids)
-        if (empty) empty = !/[\p{L}\p{N}]/u.test(t)
-        if (onText) await onText(t)
+        if (empty) empty = !letters(t)
+        const again = await onText?.(t, over)
+        if (again) {
+          start.v[ids[0]] = -1e9
+          ids.length = 0
+          if (r !== start) drop(r.c)
+          r = start
+          empty = must
+          continue
+        }
+        if (again === undefined && start.c.keep) { start.c.keep = false; if (r !== start) drop(start.c) }
+        if (over) break
         r = await step([b], r.c)
       }
-    } finally { drop(r.c) }
+    } finally { drop(r.c); if (start.c.keep && r !== start) drop(start.c) }
     return dec(ids)
   }
 
@@ -192,8 +215,14 @@ export function createBrain({ ort, Tokenizer, load, post }) {
 
   async function speak(j, text, voice, lang, onPcm) {
     const L = LANGS[lang]
-    const head = await upTo([ID.bos, ...enc(`<|im_start|>system\nPerform TTS in ${L.tts} using a ${voice} voice.<|im_end|>\n<|im_start|>user\n`)], { want: 'hidden_states' })
+    const head = await upTo([ID.bos, ...enc(`<|im_start|>system\nPerform TTS in ${L.tts} using a ${voice} voice.<|im_end|>\n<|im_start|>user\n`)])
     const t0 = performance.now(), seen = Array.from({ length: Q }, () => new Uint8Array(V)), k = new Codec(), max = 25 + text.length * (L.cps > .1 ? 4 : 1.6)
+    let bad = 0, energy = 0, size = 0
+    const give = pcm => { // um valor inválido calaria o alto-falante até o fim da conversa: vira zero, e a conta fica
+      for (let i = 0; i < pcm.length; i++) { const v = pcm[i]; if (Number.isFinite(v)) energy += v * v; else { pcm[i] = 0; bad++ } }
+      size += pcm.length
+      onPcm(pcm)
+    }
     let r = await prefill(enc(text + '<|im_end|>\n<|im_start|>assistant\n<|audio_start|>'), head, { want: 'hidden_states' })
     try {
       for (let n = 3;;) {
@@ -202,12 +231,17 @@ export function createBrain({ ort, Tokenizer, load, post }) {
         if (x.includes(EOS) || k.all.length >= max) break
         k.all.push(x)
         x.forEach((v, q) => seen[q][v] = 1)
-        if (k.all.length - k.at >= n) { onPcm(await k.next()); n = 6 }
+        if (k.all.length - k.at >= n) { give(await k.next()); n = 6 }
         r = await step([ID.frame], r.c, { codes: x, want: 'hidden_states' })
       }
-      if (k.all.length > k.at) onPcm(await k.next())
-      onPcm(k.tail())
+      if (k.all.length > k.at) give(await k.next())
+      give(k.tail())
     } finally { drop(r.c) }
+    if (!mute && (bad || !k.all.length || Math.sqrt(energy / size) < 5e-4)) {
+      mute = `A placa de vídeo não gerou a voz (${bad ? 'saíram valores inválidos' : k.all.length ? 'saiu só silêncio' : 'ela acabou antes de começar'}). O texto continua saindo. ` +
+        (half ? 'Em Ajustes, troque "Bits do cache KV" para 32 bits e comece de novo.' : 'Atualize o navegador e o driver de vídeo, ou tente em outro aparelho.')
+      if (loaded) post({ t: 'err', m: mute })
+    }
     return { ms: performance.now() - t0, s: k.all.length * .08 }
   }
 
@@ -217,23 +251,25 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     if (j.pcm) { text = await transcribe(j, j.pcm); await alive(j) }
     post({ t: 'heard', id: j.id, text, ms: performance.now() - t0 })
     if (!letters(text)) { post({ t: 'end', id: j.id }); return }
-    let c = await upTo([...before(j), ...enc(block('user', text) + '<|im_start|>assistant\n')]), open = '<think></think>'
-    if (j.think) { // o fechamento é sempre escrito por nós, para separar bem o pensamento da resposta
-      const t = performance.now(), h = await ponder(j, c, text)
+    let c = await upTo([...before(j), ...enc(block('user', text) + '<|im_start|>assistant\n')]), open = ready(text, j.lang)
+    const most = decide(j, text)
+    if (most) { // o fechamento é sempre escrito por nós, para separar bem o pensamento da resposta
+      const t = performance.now(), h = await ponder(j, c, text, most)
       c = h.c
       open = LANGS[j.lang].close + '</think>\n'
       post({ t: 'thought', id: j.id, text: h.text, ms: performance.now() - t })
     }
-    await utter(j, c, open)
+    await utter(j, c, open, text)
   }
   function before(j) { // a conversa até a vez atual, pedaço a pedaço, para que os mesmos turnos deem sempre os mesmos números
-    const ids = [ID.bos, ...enc(block('system', j.system + (j.think ? LANGS[j.lang].think : '')))]
+    const ids = [ID.bos, ...enc(block('system', j.system + (j.think && j.think !== 'auto' ? LANGS[j.lang].think : '')))]
     for (const m of j.history) ids.push(...(m.role === 'user' ? enc(block('user', m.text) + '<|im_start|>assistant\n') : [...enc(m.text), ...enc('<|im_end|>\n')]))
     return ids
   }
-  async function utter(j, c, open) { // escreve a resposta e fala cada frase assim que ela fica pronta
-    let at = 0, n = 0, cost = 0, secs = 0
-    const said = new Set()
+  // escreve a resposta a text e fala cada frase assim que ela fica pronta; o começo da primeira, já na primeira pausa
+  async function utter(j, c, open, text) {
+    let at = 0, n = 0, cost = 0, secs = 0, again = false
+    const said = new Set(), copy = copies(text, j.lang)
     const voice = async raw => {
       const s = clean(raw)
       if (!letters(s) || said.has(s)) return
@@ -243,10 +279,15 @@ export function createBrain({ ort, Tokenizer, load, post }) {
       const r = await speak(j, j.lang === 'pt' ? spoken(s) : s, j.voice, j.lang, pcm => { if (!j.dead) post({ t: 'pcm', id: j.id, i, pcm }, [pcm.buffer]) })
       cost += r.ms
       secs += r.s
-      post({ t: 'spoke', id: j.id, i, rtf: cost / 1000 / Math.max(secs, .08) })
+      const rtf = cost / 1000 / Math.max(secs, .08)
+      if (secs > 1) pace = rtf // uma palavra só não serve de medida
+      post({ t: 'spoke', id: j.id, i, rtf })
     }
-    const all = await write(j, enc(open), { c }, 120, async t => {
-      const k = piece(t.slice(at))
+    const all = await write(j, enc(open), { c }, 120, async (t, over) => {
+      const same = n || again ? 0 : copy(t, over)
+      if (same) return again = same > 1 // repetir a pessoa não é responder: escreve outra coisa, uma vez
+      if (over) return
+      const rest = t.slice(at), k = n || pace > KEEPS ? piece(rest) : opening(rest, j.lang)
       if (k) { const s = t.slice(at, at + k); at += k; await voice(s) }
     }, true)
     await voice(all.slice(at))
@@ -262,8 +303,9 @@ export function createBrain({ ort, Tokenizer, load, post }) {
       leave()
       const { turn: id, history, system, lang, think } = d
       // parts: textos; notes: o que ela anotou com a vez aberta, um trecho para cada vez que se ouviu mais; from: o primeiro
-      // pedaço sem anotação; goal: o pensamento de quando a resposta é pedida, que vale enquanto o texto não muda
-      vez = { id, history, system, lang, think, parts: [], notes: [], from: 0, noted: true, goal: null, ms: 0, inbox: [], hearing: null, job: null, c: null, v: null, phase: null }
+      // pedaço sem anotação; goal: o pensamento de quando a resposta é pedida, que vale enquanto o texto não muda; budget: quanto
+      // ela pode pensar, que com think: 'auto' depende do que se ouviu até agora
+      vez = { id, history, system, lang, think, budget: decide(d, ''), parts: [], notes: [], from: 0, noted: true, goal: null, ms: 0, inbox: [], hearing: null, job: null, c: null, v: null, phase: null }
     }
     return vez
   }
@@ -309,6 +351,7 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     t.from = Math.min(t.from, p.k)
     t.noted = false
     t.goal = null
+    if (!t.notes.length) t.budget = decide(t, phrases(t).join('')) // já começou a anotar: segue até o fim
     fade(t)
     post({ t: 'text', turn: t.id, text: phrases(t, 0, true).join('') })
   }
@@ -322,7 +365,7 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     const texts = phrases(t), last = t.notes.at(-1)
     let c = t.c
     if (phase === 'goal' && last?.ids.length === 0) { t.notes.pop(); t.from = Math.min(t.from, last.from); fade(t); c = null } // não chegou a anotar nada
-    if (phase === 'notes' && t.think && t.from < Infinity) {
+    if (phase === 'notes' && t.budget && t.from < Infinity) {
       const n = last && !last.ids.length ? last : { ids: [], from: Infinity }
       if (n !== last) t.notes.push(n)
       n.from = Math.min(n.from, t.from)
@@ -339,10 +382,10 @@ export function createBrain({ ort, Tokenizer, load, post }) {
       snaps = snaps.filter(s => !s.talk || s === prior || (s.ids.length === ids.length && starts(s.ids, ids)) || drop(s.c))
       c = await upTo(ids)
       snaps.at(-1).talk = true
-      rest.push(...enc('<|im_end|>\n<|im_start|>assistant\n'), ...(t.think ? [ID.think] : []))
+      rest.push(...enc('<|im_end|>\n<|im_start|>assistant\n'), ...(t.budget ? [ID.think] : []))
       t.notes.forEach((n, i) => rest.push(...enc(lead(t, i)), ...n.ids))
     }
-    if (phase === 'goal' && t.think) {
+    if (phase === 'goal' && t.budget) {
       t.goal ??= { ids: [], done: false }
       rest.push(...enc((t.notes.length ? dots(t) + a.done(texts.join('')) : l.lead(texts.join(''))) + l.who), ...t.goal.ids)
     }
@@ -356,8 +399,8 @@ export function createBrain({ ort, Tokenizer, load, post }) {
   const lead = (t, i) => { const a = AHEAD[t.lang], n = t.notes[i]; return dots(t, i) + (i ? a.more : a.open)(n.quote) + a.note }
   async function muse(t) { // pensa até o limite ou até acabar; devolve true se há o que rever antes: outro pedaço, ou a resposta pedida ou retirada
     const goal = asked(t), t0 = performance.now(), after = goal && spent(t) > 0
-    const limit = !goal ? t.think * EARLY : after ? t.think * (1 - EARLY) : t.think, most = (after ? t.think - spent(t) : limit) + 60
-    if (!t.think || !phrases(t).length || (goal ? t.goal?.done : t.noted || spent(t) >= limit)) return false
+    const limit = !goal ? t.budget * EARLY : after ? t.budget * (1 - EARLY) : t.budget, most = (after ? t.budget - spent(t) : limit) + 60
+    if (!t.budget || !phrases(t).length || (goal ? t.goal?.done : t.noted || spent(t) >= limit)) return false
     post({ t: 'pondering', active: true })
     try {
       await focus(t)
@@ -389,9 +432,9 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     post({ t: 'heard', id: j.id, text, said: phrases(t, 0, true).join('') })
     if (!text) { post({ t: 'end', id: j.id }); return }
     await focus(t)
-    if (t.think) post({ t: 'thought', id: j.id, ms: t.ms, text: thought(t) })
+    if (t.budget) post({ t: 'thought', id: j.id, ms: t.ms, text: thought(t) })
     t.c.keep = true // a resposta pode ser descartada; o pensamento, não
-    try { await utter(j, t.c, t.think ? LANGS[t.lang].close + '</think>\n' : '<think></think>') } finally { if (t.c) t.c.keep = false }
+    try { await utter(j, t.c, t.budget ? LANGS[t.lang].close + '</think>\n' : ready(text, t.lang), text) } finally { if (t.c) t.c.keep = false }
   }
 
   async function start(d) {
@@ -406,17 +449,23 @@ export function createBrain({ ort, Tokenizer, load, post }) {
         return f.call(this, { ...o, requiredFeatures: [...(o.requiredFeatures || [])].filter(x => !x.includes('subgroup')) })
       }
     }
-    const f16 = a.features.has('shader-f16'), v = variant(d.wbits, d.kbits, f16)
+    const f16 = a.features.has('shader-f16'), v = variant(d.wbits, d.kbits, f16, d.bases)
     ort.env.webgpu.powerPreference = 'high-performance'
     if (v.f16 && !f16) throw Error('Esta placa não tem shader-f16: use pesos de 4 ou 8 bits com cache de 32 bits.')
     half = v.f16 // o tipo do cache vem do arquivo do modelo
-    const files = { dec: [v.name, v.sizes], ...SIDE }
-    const total = Object.values(files).flatMap(f => f[1]).reduce((a, b) => a + b, 0)
-    let got = 0, last = 0, file = ''
-    const bytes = n => {
+    const small = await published(d.page, d.base) // os auxiliares que o site publica já encolhidos, ou null
+    const files = { dec: [v.name, v.sizes], ...small ? sized(small) : SIDE }
+    let total = Object.values(files).flatMap(f => f[1]).reduce((a, b) => a + b, 0)
+    let got = 0, last = 0, file = '', lead = 0, shown = '', patched // lead: que parte da barra foi a conversão para 1 bit
+    const bytes = (n, ready) => {
       got += n
       const t = performance.now()
-      if (t - last > 150 || got >= total) { last = t; post({ t: 'load', got, total, file }) }
+      if (t - last > 150 || got >= total) { last = t; post({ t: 'load', got, total, file, ...(ready && { ready }), ...(lead && { share: lead + (1 - lead) * got / total }) }) }
+    }
+    const step = ({ done, work, ...s }) => {
+      const t = performance.now(), now = `${s.index}/${s.pass}`
+      lead = work / (work + total)
+      if (t - last > 150 || now !== shown) { last = t; shown = now; post({ t: 'convert', ...s, share: done / (work + total) }) }
     }
     post({ t: 'note', m: 'Lendo o vocabulário' })
     const json = async f => JSON.parse(new TextDecoder().decode(await load(d.base + f, 0, () => {})))
@@ -424,11 +473,16 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     for (const [k, [name, sizes]] of Object.entries(files)) {
       post({ t: 'note', m: `Lendo ${name} (do aparelho ou da internet)` })
       file = name
-      let g = await load(`${d.base}onnx/${name}.onnx`, 0, () => {})
-      const data = []
-      for (let i = 0; i < sizes.length; i++) {
-        const path = `${name}.onnx_data${i ? '_' + i : ''}`
-        data.push({ path, data: await load(`${d.base}onnx/${path}`, sizes[i], bytes) })
+      let g, data = []
+      if (k === 'dec' && v.bases) ({ model: g, data, patched } = await openDecoder({ M: v.bases, half, base: d.base, page: d.page, onStep: step, onBytes: bytes }))
+      else if (k !== 'dec') ({ model: g, data } = await openSide(k, { index: small, page: d.page, base: d.base, load, onBytes: bytes, onMore: n => { total += n; sizes[0] += n } }))
+      else {
+        const mine = k === 'dec' && d.page && OWN[`${d.wbits}/${v.kv}`]
+        g = await (mine ? own(mine, d.page) : load(`${d.base}onnx/${name}.onnx`, 0, () => {}))
+        for (let i = 0; i < sizes.length; i++) {
+          const path = `${name}.onnx_data${i ? '_' + i : ''}`
+          data.push({ path, data: await load(`${d.base}onnx/${path}`, sizes[i], bytes) })
+        }
       }
       let o = { executionProviders: ['webgpu'], externalData: data, enableMemPattern: false }
       if (k === 'dec') {
@@ -446,7 +500,11 @@ export function createBrain({ ort, Tokenizer, load, post }) {
     }
     post({ t: 'note', m: 'Aquecendo' })
     await speak(null, LANGS[d.lang].aham[0], d.voice, d.lang, () => {})
+    if (skips()) drop((await prefill([ID.bos], blank())).c) // falar não usa a cabeça: sem isto, a placa só a prepararia na primeira resposta
+    if (patched?.n === 0) throw Error('Esta placa não fez as contas de 1 bit como devia, e as respostas sairiam sem sentido. Em Ajustes, volte para 4 bits.')
     post({ t: 'ready', half, wbits: d.wbits })
+    loaded = true
+    if (mute) setTimeout(() => post({ t: 'err', m: mute }))
   }
 
   return function onmessage(d) {

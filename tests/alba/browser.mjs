@@ -41,6 +41,7 @@ export function fakeBrowser() {
     getByteFrequencyData(x) { x.fill(7) }
   })
   vi.stubGlobal('location', { protocol: 'https:', search: '' })
+  vi.stubGlobal('document', { baseURI: 'https://site/alba-web/' })
   vi.stubGlobal('isSecureContext', true)
   vi.stubGlobal('self', globalThis)
   vi.stubGlobal('top', globalThis)

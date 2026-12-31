@@ -1,15 +1,17 @@
 import { useRealtimeChat } from '@tanstack/ai-react'
-import { createContext, use, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
-import type { AlbaEvent, AlbaSettings, CacheBits, CreateAlba, Language, VariantInfo, WeightBits } from '../alba/contract'
+import { createContext, use, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import type { AlbaEvent, AlbaSettings, Bases, CacheBits, Converted, CreateAlba, Language, SideModels, VariantInfo, WeightBits } from '../alba/contract'
 import { createEngine } from './engine'
-import { two } from './format'
+import { percent, size, two } from './format'
 import { useGpu } from './gpu'
 import { fit, readSettings, saveSettings } from './settings'
 
 export interface AlbaProps {
   createAlba: CreateAlba
   LANGS: Record<string, Language>
-  variantInfo: (weights: WeightBits, cache: CacheBits, hasF16: boolean) => VariantInfo
+  variantInfo: (weights: WeightBits, cache: CacheBits, hasF16: boolean, bases?: Bases, side?: number | null) => VariantInfo
+  converted: Converted
+  side: SideModels
 }
 
 /** Volume da pessoa [0] e da Alba [1]: o de agora e o maior desde a última coluna desenhada */
@@ -27,8 +29,9 @@ export interface Thought {
 
 // O que o useRealtimeChat não cobre e chega por alba.on()
 interface Extra {
-  loaded: { weights: WeightBits; cache: 16 | 32 } | null
+  loaded: { weights: WeightBits; cache: 16 | 32; bases?: Bases } | null
   step: { text: string; since: number } | null
+  /** Quanto do carregamento já foi, de 0 a 1. Não volta, mesmo que um arquivo precise vir de novo */
   progress: number
   micless: string | null
   timing: { lag: number; rtf: number } | null
@@ -61,12 +64,17 @@ function reduce(extra: Extra, action: Action): Extra {
     case 'step':
       return { ...extra, step: { text: action.text, since: action.at } }
     case 'download': {
-      const { got, total, file, at } = action
-      const text = `Lendo ${file}: ${two(got / 1e9)} de ${two(total / 1e9)} GB (${Math.floor((100 * got) / total)}%)`
-      return { ...extra, progress: got / total, step: { text, since: at } }
+      const { got, total, file, ready, share, at } = action
+      const what = ready ? `Baixando matrizes já convertidas (${ready.done} de ${ready.count})` : `Lendo ${file}`
+      const text = `${what}: ${two(got / 1e9)} de ${two(total / 1e9)} GB`
+      // depois de uma conversão, a barra conta também o que ela já andou: a porcentagem destes bytes seria outra
+      if (share !== undefined) return { ...extra, progress: Math.max(extra.progress, share), step: { text, since: at } }
+      return { ...extra, progress: Math.max(extra.progress, got / total), step: { text: `${text} (${Math.floor((100 * got) / total)}%)`, since: at } }
     }
+    case 'convert':
+      return { ...extra, progress: Math.max(extra.progress, action.share), step: { text: converting(action), since: action.at } }
     case 'loaded':
-      return { ...extra, loaded: { weights: action.weights, cache: action.cache }, step: null }
+      return { ...extra, loaded: { weights: action.weights, cache: action.cache, bases: action.bases }, step: null }
     case 'no-microphone':
       return { ...extra, micless: action.text }
     case 'thought':
@@ -78,7 +86,16 @@ function reduce(extra: Extra, action: Action): Extra {
   }
 }
 
-function useAlbaValue({ createAlba, LANGS, variantInfo }: AlbaProps) {
+const KINDS: Record<string, string> = { attn: 'Atenção', mlp: 'MLP', conv: 'Convolução' }
+
+/** O laço de uma matriz, em palavras: "Convertendo a matriz 12 de 142 (MLP gate_proj, camada 3): passe 5, erro 15,4%" */
+function converting({ index, count, id, got, size: whole, pass, error }: Extract<AlbaEvent, { type: 'convert' }>) {
+  const [layer, kind, name] = id.split('.')
+  const now = pass ? `passe ${pass}, erro ${percent(error)}` : got < whole ? `baixando, ${size(got)} de ${size(whole)}` : 'começando o laço'
+  return `Convertendo a matriz ${index} de ${count} (${KINDS[kind] ?? kind} ${name}, camada ${layer}): ${now}`
+}
+
+function useAlbaValue({ createAlba, LANGS, variantInfo: sizes, converted, side: sides }: AlbaProps) {
   const [chosen, setChosen] = useState(() => readSettings(LANGS))
   const [edits, setEdits] = useState<Record<string, string>>({})
   const [engine] = useState(() => createEngine(createAlba))
@@ -87,9 +104,23 @@ function useAlbaValue({ createAlba, LANGS, variantInfo }: AlbaProps) {
   const levels = useRef<Levels>({ now: [0, 0], peak: [0, 0] })
   const lastVoice = useRef(-Infinity)
   const [voiced, setVoiced] = useState(false)
+  const [kept, setKept] = useState<Awaited<ReturnType<Converted['look']>> | null>(null)
+  const [offer, setOffer] = useState<{ bases: Bases; size: number | null } | null>(null)
+  /** Bytes dos modelos auxiliares que o site publica em 4 e 8 bits; null se não publica, undefined enquanto não se sabe */
+  const [small, setSmall] = useState<number | null>()
+  /** Bytes das cópias deles em 32 bits que este aparelho guarda */
+  const [large, setLarge] = useState(0)
   const gpu = useGpu()
   const settings = useMemo(() => fit(chosen, gpu.f16), [chosen, gpu.f16])
   const instructions = edits[settings.lang] ?? LANGS[settings.lang].instructions
+  const wanted = settings.weights === 1 ? (settings.bases ?? 3) : null
+  /** Bytes das matrizes que o site já tem convertidas com as bases escolhidas; null se não tem, undefined enquanto não se sabe */
+  const published = offer?.bases === wanted ? offer?.size : undefined
+  /** Os tamanhos de verdade, com os auxiliares que serão usados */
+  const variantInfo = useCallback(
+    (weights: WeightBits, cache: CacheBits, hasF16: boolean, bases?: Bases) => sizes(weights, cache, hasF16, bases, small),
+    [sizes, small],
+  )
 
   const chat = useRealtimeChat({
     adapter: engine.adapter,
@@ -104,6 +135,24 @@ function useAlbaValue({ createAlba, LANGS, variantInfo }: AlbaProps) {
 
   useEffect(() => engine.on((event) => dispatch({ ...event, at: performance.now() })), [engine])
   useEffect(() => () => engine.replace(), [engine])
+
+  const look = useCallback(() => converted.look().then(setKept, () => {}), [converted]) // sem lugar para guardar, não há o que mostrar
+  const lookSide = useCallback(() => sides.look().then(setLarge, () => {}), [sides])
+  useEffect(() => {
+    if (status === 'connecting') return
+    void look() // ao abrir a página, e depois de cada carregamento, também o cancelado
+    void lookSide()
+  }, [status, look, lookSide])
+  useEffect(() => void sides.published().then(setSmall, () => setSmall(null)), [sides])
+  useEffect(() => {
+    if (!wanted) return
+    let alive = true
+    const found = (size: number | null) => alive && setOffer({ bases: wanted, size })
+    converted.published(wanted).then(found, () => found(null))
+    return () => {
+      alive = false
+    }
+  }, [wanted, converted])
 
   // Durante a conversa o hook renderiza a cada quadro, por causa do volume. O valor abaixo não muda junto, então só este
   // componente repete; a linha do tempo lê o volume daqui, no ritmo dela
@@ -138,7 +187,7 @@ function useAlbaValue({ createAlba, LANGS, variantInfo }: AlbaProps) {
       : 'Pode falar'
 
     return {
-      LANGS, variantInfo, settings, instructions, gpu, levels, extra,
+      LANGS, variantInfo, settings, instructions, gpu, levels, extra, kept, published,
       status, messages, pendingUserTranscript, pendingAssistantTranscript, error,
       loading, talking, hearing, speaking, label,
       dismissError: () => setDismissed(chat.error),
@@ -165,15 +214,19 @@ function useAlbaValue({ createAlba, LANGS, variantInfo }: AlbaProps) {
         dispatch({ type: 'changed', what: 'bits', ended: false })
         engine.replace()
       },
+      /** Apaga os pesos convertidos que este aparelho guarda */
+      erase: () => converted.erase().then(look),
+      /** Os modelos auxiliares: os que o site publica em 4 e 8 bits, e as cópias de 32 bits deste aparelho */
+      side: { published: small, kept: large, erase: () => sides.erase().then(lookSide) },
       setInstructions: (text: string) => setEdits((old) => ({ ...old, [settings.lang]: text })),
       change(patch: Partial<AlbaSettings>) {
         const next = fit({ ...settings, ...patch }, gpu.f16)
         setChosen(next)
         engine.update(patch)
         if (patch.voice) updateSession({ voice: patch.voice })
-        const what = 'lang' in patch ? 'lang' : 'weights' in patch || 'cache' in patch ? 'bits' : null
+        const what = 'lang' in patch ? 'lang' : 'weights' in patch || 'bases' in patch || 'cache' in patch ? 'bits' : null
+        if (what || 'think' in patch) saveSettings(next)
         if (!what) return
-        saveSettings(next)
         setDismissed(chat.error)
         dispatch({ type: 'changed', what, ended: talking })
         const closed = disconnect()
@@ -183,7 +236,7 @@ function useAlbaValue({ createAlba, LANGS, variantInfo }: AlbaProps) {
       },
     }
   }, [
-    LANGS, variantInfo, settings, instructions, gpu, extra, engine, status, mode, voiced, messages, pendingUserTranscript,
+    LANGS, variantInfo, settings, instructions, gpu, extra, kept, published, engine, converted, look, small, large, sides, lookSide, status, mode, voiced, messages, pendingUserTranscript,
     pendingAssistantTranscript, error, chat.error, connect, disconnect, interrupt, sendText, updateSession,
   ])
 }

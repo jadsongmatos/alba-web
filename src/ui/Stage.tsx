@@ -64,12 +64,26 @@ const Diagnosis = () => <a href="#diagnostico">Ver o que este aparelho aguenta</
 
 /** O passo do carregamento, ou o que se precisa saber antes de começar */
 export function Info() {
-  const { extra, loading, settings, variantInfo, gpu } = useAlba()
+  const { extra, kept, published, side, loading, settings, variantInfo, gpu } = useAlba()
   if (loading && extra.step) return <Step key={extra.step.since} {...extra.step} />
-  if (extra.loaded)
-    return <p className="mut">Modelo pronto. Pesos em {extra.loaded.weights} bits, cache KV em {extra.loaded.cache} bits.</p>
-  const { gigabytes } = variantInfo(settings.weights, settings.cache, gpu.f16 !== false)
-  return <p className="mut">A primeira vez baixa cerca de {one(gigabytes)} GB. Depois, os arquivos vêm do cache.</p>
+  if (extra.loaded) {
+    const { weights, bases, cache } = extra.loaded
+    const how = bases ? `1 bit + LoRA, com ${bases} ${bases > 1 ? 'bases' : 'base'}` : `${weights} bits`
+    return <p className="mut">Modelo pronto. Pesos em {how}, cache KV em {cache} bits.</p>
+  }
+  const { weights, cache, bases = 3 } = settings
+  const { gigabytes, first } = variantInfo(weights, cache, gpu.f16 !== false, bases)
+  if (first && kept && kept.ready[bases] === kept.total) return <p className="mut">Os pesos de 1 bit já estão neste aparelho.</p>
+  if (first && published === undefined) return <p className="mut">Vendo se o site já tem estes pesos convertidos…</p>
+  if (side.published === undefined) return <p className="mut">Vendo o tamanho do download…</p>
+  return (
+    <p className="mut">
+      {first && published === null
+        ? `A primeira vez baixa cerca de ${one(first.source + first.rest)} GB e converte os pesos neste aparelho, o que pode levar vários minutos.`
+        : `A primeira vez baixa cerca de ${one(gigabytes)} GB${first ? ', com os pesos já convertidos' : ''}.`}{' '}
+      Depois, os arquivos vêm do cache.
+    </p>
+  )
 }
 
 // numa etapa demorada, conta os segundos: dá para ver que não travou, e onde parou

@@ -22,6 +22,8 @@ export interface QuantizeOptions {
   /** Para quando um passe baixa o erro em menos do que esta fração dele */
   queda?: number
   rodadas?: number
+  /** Faz U·V sair da própria W, antes do 1º passe: o laço para num erro menor */
+  loraAntes?: boolean
   C?: Float32Array
   Cinv?: Float32Array
   /** Chamada depois de cada passe. Se ela lançar um erro, o laço para e a memória da placa é liberada */

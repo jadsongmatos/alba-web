@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { testSound } from '../alba/audio'
 import { useAlba } from './alba'
 import { one } from './format'
 import { gpuProblem } from './gpu'
@@ -26,7 +27,7 @@ const fit = (bytes: number, gigabytes: number): Tone =>
 
 /** limit: até quantos bytes o teste reserva */
 export default function Diagnostic({ limit = 4 * GB }: { limit?: number }) {
-  const { gpu, variantInfo, settings, extra, loading, talking, unload } = useAlba()
+  const { gpu, variantInfo, side, settings, extra, loading, talking, unload } = useAlba()
   const facts = useFacts()
   const [memory, setMemory] = useState(lastTest)
   const [reserved, setReserved] = useState<number | null>(null) // null: sem teste em andamento
@@ -36,6 +37,7 @@ export default function Diagnostic({ limit = 4 * GB }: { limit?: number }) {
   const id = useId()
   useEffect(() => () => running.current?.abort(), []) // sair desta tela devolve a memória
 
+  if (side.published === undefined) return <p className="mut">Vendo o tamanho do modelo…</p>
   const testing = reserved !== null
   const small = variantInfo(4, 'auto', gpu.f16 !== false).gigabytes
   const need = `${one(small)} GB`
@@ -106,10 +108,11 @@ export default function Diagnostic({ limit = 4 * GB }: { limit?: number }) {
   function measured({ bytes, done }: MemoryTest): Omit<Check, 'name'> {
     const tone = fit(bytes, small)
     const got = size(bytes)
-    const { weights, cache } = settings
-    const chosen = variantInfo(weights, cache, gpu.f16 !== false).gigabytes
+    const { weights, cache, bases } = settings
+    const chosen = variantInfo(weights, cache, gpu.f16 !== false, bases).gigabytes
+    const version = weights === 1 ? '1 bit + LoRA' : `${weights} bits`
     const also =
-      weights === 4 ? '' : ` Nos ajustes está a versão de ${weights} bits, de ${one(chosen)} GB: ${{ good: 'também cabe', poor: 'fica no limite', bad: 'não cabe', none: '' }[fit(bytes, chosen)]}.`
+      weights === 4 ? '' : ` Nos ajustes está a versão de ${version}, de ${one(chosen)} GB: ${{ good: 'também cabe', poor: 'fica no limite', bad: 'não cabe', none: '' }[fit(bytes, chosen)]}.`
     if (!done)
       return { tone: tone === 'good' ? 'good' : 'poor', mark: 'Interrompido', text: `O último teste parou em ${got}: a aba fechou ou recarregou aí. O modelo menor ocupa ${need}.${also}` }
     if (tone === 'good')
@@ -208,6 +211,7 @@ export default function Diagnostic({ limit = 4 * GB }: { limit?: number }) {
           <p className="mut">É uma estimativa: ao carregar, o modelo também usa memória comum, e este teste não mede a velocidade.</p>
         )}
       </section>
+      <Sound />
       <ul className="checks" aria-label="O que foi verificado">
         {checks.map(({ name, tone, mark, text }) => (
           <li key={name}>
@@ -218,6 +222,34 @@ export default function Diagnostic({ limit = 4 * GB }: { limit?: number }) {
         ))}
       </ul>
     </div>
+  )
+}
+
+/** Duas notas pelo mesmo caminho da voz da Alba: se elas tocam e a voz não, o problema não é o alto-falante */
+function Sound() {
+  const [said, say] = useState('Sem ouvir a Alba? Toque duas notas para saber se o som deste aparelho chega até você.')
+  const [playing, play] = useState(false)
+  return (
+    <section className="sound">
+      <button
+        type="button"
+        disabled={playing}
+        onClick={async () => {
+          play(true)
+          say('Tocando…')
+          try {
+            await testSound()
+            say('Ouviu duas notas? Então o som funciona, e o problema está na voz gerada pela placa. Não ouviu? Veja o volume, a saída de som escolhida no sistema e se a aba está silenciada.')
+          } catch (error) {
+            say(`O navegador não conseguiu tocar: ${error instanceof Error ? error.message : error}`)
+          }
+          play(false)
+        }}
+      >
+        Testar o som
+      </button>
+      <p role="status" className="mut">{said}</p>
+    </section>
   )
 }
 

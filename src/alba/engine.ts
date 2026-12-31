@@ -8,8 +8,8 @@ import { flatBands, flatWave, openAudio, type Audio } from './audio'
 import { createConductor } from './conductor.js'
 import type { AlbaEvent, AlbaSettings, CreateAlba } from './contract'
 import { LANGS } from './languages.js'
+import { WEIGHTS } from './variants.js'
 
-const WEIGHTS = 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-ONNX/resolve/ac6eed2a1d6b16c785bfc1edc06b623164a22477/'
 const TURN = 'https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx'
 // O cliente marca a renovação do token com setTimeout, que dispara na hora se passar de 2^31-1 ms (24,8 dias)
 const DAY = 24 * 60 * 60 * 1000
@@ -95,7 +95,7 @@ export const createAlba: CreateAlba = initial => { // nada começa aqui: o Stric
     conductor.forgetSounds()
   }
   function loadModels(): Promise<void> {
-    const { weights, cache } = settings, made = `${weights}/${cache}`
+    const { weights, cache } = settings, bases = weights === 1 ? settings.bases ?? 3 : undefined, made = `${weights}/${cache}/${bases}`
     if (models?.made !== made) unload() // a variante só vale ao carregar
     if (models) return models.ready
     if (!navigator.gpu) return Promise.reject(Error('Este navegador não oferece WebGPU. Use Chrome ou Edge atualizados.'))
@@ -111,16 +111,19 @@ export const createAlba: CreateAlba = initial => { // nada começa aqui: o Stric
       ready(m.brain, 'cérebro', {
         t: 'load', lang: settings.lang, voice: settings.voice, wbits: weights, kbits: cache, base: WEIGHTS,
         subgroups: new URLSearchParams(location.search).has('subgrupos'),
+        page: document.baseURI, // os grafos de 1 e de 4 bits são da página, e o worker mora noutra pasta
+        ...(bases && { bases }),
       }, d => {
         if (d.t === 'note') tell({ type: 'step', text: d.m + '…' })
-        else if (d.t === 'load') tell({ type: 'download', got: d.got, total: d.total, file: d.file })
+        else if (d.t === 'load') tell({ type: 'download', got: d.got, total: d.total, file: d.file, ready: d.ready, share: d.share })
+        else if (d.t === 'convert') { const { t: type, ...rest } = d; tell({ type, ...rest }) }
         else if (d.t !== 'err' || d.id !== undefined || d.turn !== undefined) conductor.onBrain(d)
         else err(d)
       }),
       ready(m.ear, 'ouvido', { t: 'load', turn: TURN }, d => d.t === 'frame' ? conductor.onFrame(d) : d.t === 'turn' ? conductor.onTurn(d) : err(d)),
     ]).then(([b]) => {
       m.loaded = true
-      tell({ type: 'loaded', weights, cache: b.half ? 16 : 32 })
+      tell({ type: 'loaded', weights, cache: b.half ? 16 : 32, bases })
     }).catch(e => { if (models === m) unload(); throw e })
     m.ready.catch(() => {}) // quem espera pode já ter desistido
     return m.ready
@@ -233,7 +236,7 @@ export const createAlba: CreateAlba = initial => { // nada começa aqui: o Stric
     } finally { abortSignal?.removeEventListener('abort', abort) }
   }
 
-  function update(change: Partial<AlbaSettings>) { // o idioma vale na próxima conversa; weights e cache recarregam o modelo nela
+  function update(change: Partial<AlbaSettings>) { // o idioma vale na próxima conversa; weights, bases e cache recarregam o modelo nela
     const old = { ...settings }
     for (const [k, v] of Object.entries(change)) if (v !== undefined) Object.assign(settings, { [k]: v })
     if (settings.voice !== old.voice) conductor.forgetSounds()

@@ -76,7 +76,7 @@ test('a primeira conexão pede o microfone e carrega; a segunda só reaproveita'
   const done = client.connect()
   await settle()
   expect([client.status, b.asked, b.workers.length]).toEqual(['connecting', 1, 2])
-  expect(b.brain.sent[0]).toEqual({ t: 'load', lang: 'pt', voice: 'female', wbits: 4, kbits: 'auto', subgroups: false,
+  expect(b.brain.sent[0]).toEqual({ t: 'load', lang: 'pt', voice: 'female', wbits: 4, kbits: 'auto', subgroups: false, page: 'https://site/alba-web/',
     base: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-ONNX/resolve/ac6eed2a1d6b16c785bfc1edc06b623164a22477/' })
   b.brain.say({ t: 'note', m: 'Lendo o vocabulário' }, { t: 'load', got: 5, total: 10, file: 'decoder_q4f16' })
   b.load()
@@ -303,6 +303,27 @@ test('ajustes: o que vale já, o que vale na próxima conversa e o que recarrega
   alba.update({ weights: 8 })
   await start()
   expect([b.workers.length, b.workers[0].dead, b.brain.sent[0].wbits]).toEqual([4, true, 8])
+})
+
+test('pesos de 1 bit: o cérebro recebe as bases e o endereço da página; trocar as bases recarrega, e a conversão aparece como evento', async () => {
+  vi.stubGlobal('document', { baseURI: 'https://site/alba-web/#conversa' })
+  alba.update({ weights: 1 })
+  await start()
+  expect(b.brain.sent[0]).toMatchObject({ t: 'load', wbits: 1, kbits: 'auto', bases: 3, page: 'https://site/alba-web/#conversa' })
+  expect(events.at(-1)).toEqual({ type: 'loaded', weights: 1, cache: 16, bases: 3 })
+  await client.disconnect()
+  alba.update({ bases: 2 })
+  const done = client.connect()
+  await settle()
+  expect([b.workers.length, b.workers[1].dead, b.brain.sent[0].bases]).toEqual([4, true, 2])
+  const step = { index: 12, count: 142, id: '3.mlp.gate_proj', got: 5, size: 5, pass: 2, error: .15, share: .1 }
+  b.brain.say({ t: 'load', got: 1, total: 10, file: 'x', ready: { done: 7, count: 142 } }, { t: 'convert', ...step }, { t: 'load', got: 5, total: 10, file: 'x', share: .8 })
+  expect(events.slice(-3)).toEqual([{ type: 'download', got: 1, total: 10, file: 'x', ready: { done: 7, count: 142 } }, { type: 'convert', ...step }, { type: 'download', got: 5, total: 10, file: 'x', share: .8 }])
+  b.load()
+  await done
+  await client.disconnect()
+  await start()
+  expect(b.workers).toHaveLength(4) // com as mesmas bases, nada recarrega
 })
 
 test('imagens, ferramentas e vozes que o modelo não tem viram um evento de erro, sem derrubar a conversa', async () => {

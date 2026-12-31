@@ -163,3 +163,5 @@ textarea { min-height: 150px; resize: vertical; }
 @media (prefers-reduced-motion: no-preference) {
   .glyph i, nav a, button { transition: background-color 0.15s, border-color 0.15s, opacity 0.15s; }
 }
+.sound { margin: 20px 0 8px; }
+.sound p { margin-top: 8px; }
